@@ -1,0 +1,30 @@
+// arca-web: the HTTP server.
+//
+// The server hands out one request at a time: `Server.next_request` waits for
+// a client, the program answers with a method of `Request`, then asks for the
+// next one. Bodies larger than ARCA_WEB_MAX_BODY (64 MiB), chunked bodies and
+// requests with two Content-Length headers are refused by the server core.
+
+extern fn arca_web_bind(port: i32) -> i64
+extern fn arca_web_next_request(srv_h: i64) -> i64
+
+export struct Server {
+    handle: i64
+}
+
+extend Server {
+    // Bind `port`. Fails when the port cannot be bound (already in use, or
+    // a port below 1024 for an unprivileged user).
+    fn bind(port: i32) -> Server ! string {
+        let h = arca_web_bind(port)
+        if h == 0 {
+            return fail("could not bind port " + port.to_string())
+        }
+        Server { handle: h }
+    }
+
+    // Wait for the next request. Blocks until a client sends one.
+    fn next_request(self) -> Request {
+        Request { handle: arca_web_next_request(self.handle) }
+    }
+}

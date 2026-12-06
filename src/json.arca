@@ -1,0 +1,29 @@
+// arca-web: reading values out of JSON without a document model.
+//
+// These helpers look a top-level `"key"` up in a flat JSON object. They do not
+// parse nested objects or arrays: a key that appears inside a nested value is
+// found like any other.
+
+extern fn arca_web_json_get(json: string, key: string) -> string
+extern fn arca_web_json_escape(s: string) -> string
+extern fn arca_web_url_decode(s: string) -> string
+
+// Value of the string or number field `key`; "" when it is absent.
+export fn json_get(json: string, key: string) -> string {
+    arca_web_json_get(json, key)
+}
+
+// `s` with the characters that cannot appear in a JSON string escaped.
+export fn json_escape(s: string) -> string {
+    arca_web_json_escape(s)
+}
+
+// Percent-decode `s`, turning "+" into a space.
+export fn url_decode(s: string) -> string {
+    arca_web_url_decode(s)
+}
+
+// `key` as a quoted, escaped JSON string field.
+export fn json_field(key: string, value: string) -> string {
+    "\"" + key + "\":\"" + json_escape(value) + "\""
+}

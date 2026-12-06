@@ -1,0 +1,43 @@
+// arca-web: MIME types and static files.
+
+extern fn arca_web_mime_type(path: string) -> string
+
+// Content type for the extension of `path`; "application/octet-stream" when
+// the extension is unknown.
+export fn mime_type(path: string) -> string {
+    arca_web_mime_type(path)
+}
+
+export fn is_text_type(path: string) -> bool {
+    mime_type(path) != "application/octet-stream"
+}
+
+// A directory of static files served as they are.
+export struct StaticFiles {
+    root_dir: string
+}
+
+extend StaticFiles {
+    fn new(root_dir: string) -> StaticFiles {
+        StaticFiles { root_dir: root_dir }
+    }
+
+    fn mime(self, path: string) -> string {
+        arca_web_mime_type(path)
+    }
+
+    // Send `path` below the root directory. The request's path is refused when
+    // it could leave the root (".." or a trailing slash in a file name).
+    fn serve(self, req: Request, rel_path: string) -> i32 {
+        if contains(rel_path, "..") || ends_with(rel_path, "/") {
+            return req.reply_text(403, "forbidden")
+        }
+        let full = self.root_dir + "/" + rel_path
+        if file_exists(full) == 0 {
+            return req.reply_text(404, "not found")
+        }
+        req.reply_file(200, arca_web_mime_type(full), "", full)
+    }
+}
+
+import { Request } from "./request"

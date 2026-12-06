@@ -3,8 +3,12 @@
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <errno.h>
+#include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netdb.h>
+#include "http_server.h"
 
 static int parse_url_parts(const char* url, char* host, size_t hcap, char* port, size_t pcap, char* path, size_t pathcap) {
     if (!url) return -1;
@@ -48,12 +52,23 @@ int32_t arca_web_client_stream_forward(int32_t client_fd, const char* url, const
     if (ufd < 0) return -1;
 
     size_t blen = body ? strlen(body) : 0;
-    char req[2048];
-    int rlen = snprintf(req, sizeof(req),
+    size_t req_cap = 2048 + blen;
+    char* req = (char*)malloc(req_cap);
+    if (!req) { close(ufd); return -1; }
+    int rlen = snprintf(req, 2048,
         "%s %s HTTP/1.1\r\nHost: %s:%s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
         method ? method : "POST", path, host, port, blen);
-    if (rlen > 0) write(ufd, req, (size_t)rlen);
-    if (blen > 0) write(ufd, body, blen);
+    if (rlen > 0 && (size_t)rlen < 2048) {
+        if (blen > 0) memcpy(req + rlen, body, blen);
+        size_t total = (size_t)rlen + blen, sent = 0;
+        while (sent < total) {
+            ssize_t n = write(ufd, req + sent, total - sent);
+            if (n > 0) sent += (size_t)n;
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
+        }
+    }
+    free(req);
 
     char chunk[4096];
     ssize_t n;
@@ -126,21 +141,33 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
     freeaddrinfo(res);
     if (fd < 0) return "";
 
+    /* An HTTPS connection is only made to the host named in the URL, with a
+     * certificate the system trust store accepts. Anything else fails. */
     SSL_CTX* ctx = NULL;
     SSL* ssl = NULL;
     if (strcmp(scheme, "https") == 0) {
         ctx = SSL_CTX_new(TLS_client_method());
-        ssl = SSL_new(ctx);
-        SSL_set_tlsext_host_name(ssl, host);
-        SSL_set_fd(ssl, fd);
-        if (SSL_connect(ssl) <= 0) {
-            SSL_free(ssl); SSL_CTX_free(ctx); close(fd); return "";
+        if (ctx) {
+            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+            SSL_CTX_set_default_verify_paths(ctx);
+            ssl = SSL_new(ctx);
+        }
+        if (ssl) {
+            SSL_set_tlsext_host_name(ssl, host);
+            SSL_set1_host(ssl, host);
+        }
+        if (!ssl || SSL_set_fd(ssl, fd) != 1 || SSL_connect(ssl) <= 0) {
+            if (ssl) SSL_free(ssl);
+            if (ctx) SSL_CTX_free(ctx);
+            close(fd);
+            return "";
         }
     }
 
     size_t blen = body ? strlen(body) : 0;
     size_t req_cap = 2048 + blen + (headers ? strlen(headers) : 0);
     char* req_str = (char*)malloc(req_cap);
+    if (!req_str) { if (ssl) SSL_free(ssl); if (ctx) SSL_CTX_free(ctx); close(fd); return ""; }
     int hlen = snprintf(req_str, req_cap,
         "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n",
         method ? method : "POST", path, host, blen, headers ? headers : "");
@@ -158,6 +185,7 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
 
     size_t cap = 8192, total = 0;
     char* raw = (char*)malloc(cap);
+    if (!raw) { if (ssl) SSL_free(ssl); if (ctx) SSL_CTX_free(ctx); close(fd); free(req_str); return ""; }
     int hdr_parsed = 0, status = 502;
     size_t hdr_end_pos = 0;
     char chunk[4096];
@@ -166,7 +194,9 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
         if (n <= 0) break;
         if (total + (size_t)n + 1 >= cap) {
             cap = (total + (size_t)n + 1) * 2;
-            raw = (char*)realloc(raw, cap);
+            char* grown = (char*)realloc(raw, cap);
+            if (!grown) break;
+            raw = grown;
         }
         memcpy(raw + total, chunk, (size_t)n);
         total += (size_t)n;
@@ -193,6 +223,9 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
     if (ctx) SSL_CTX_free(ctx);
     close(fd);
+    if (stream_fd >= 0 && hdr_parsed && status >= 200 && status < 300) {
+        close(stream_fd);
+    }
 
     if (!hdr_parsed) { free(raw); return ""; }
     size_t out_len = total - hdr_end_pos;

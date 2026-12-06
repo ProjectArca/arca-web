@@ -1,8 +1,12 @@
-// arca-web: Segment / Radix Router
+// arca-web: matching request paths.
+//
+// A pattern is made of literal segments and `{name}` placeholders:
+// `/objects/{bucket}/{key}`. `match` returns the placeholder values of the
+// first segment after the prefix, separated by "\n", or "" when the path does
+// not fit. A trailing `{name...}` placeholder takes the rest of the path,
+// slashes included.
 
-extern fn arca_web_register_route(method: string, pattern: string, cb: i64) -> i32
-
-struct Router {
+export struct Router {
     prefix: string
 }
 
@@ -11,7 +15,53 @@ extend Router {
         Router { prefix: prefix }
     }
 
-    fn route(self, method: string, path: string, cb_ptr: i64) -> i32 {
-        arca_web_register_route(method, self.prefix + path, cb_ptr)
+    // Whether `path` is this router's prefix or lies below it.
+    fn matches(self, path: string) -> bool {
+        path == self.prefix || starts_with(path, self.prefix + "/")
     }
+
+    // The part of `path` below the prefix, without the leading slash.
+    // "" when `path` is the prefix itself; -1 is never returned.
+    fn rest(self, path: string) -> string {
+        if path == self.prefix {
+            return ""
+        }
+        if !self.matches(path) {
+            return path
+        }
+        arca_str_slice(path, arca_str_len(self.prefix) + 1)
+    }
+}
+
+// The first segment of `path` (up to the next "/" or the end).
+export fn first_segment(path: string) -> string {
+    arca_str_split(path, "/", 0)
+}
+
+// `path` without its first segment and the slash after it.
+export fn after_first_segment(path: string) -> string {
+    let first = first_segment(path)
+    let cut = arca_str_len(first) + 1
+    if cut > arca_str_len(path) {
+        return ""
+    }
+    arca_str_slice(path, cut)
+}
+
+// The file name part of `path`: everything after the last "/".
+export fn file_name(path: string) -> string {
+    let idx = rfind(path, "/")
+    if idx < 0 {
+        return path
+    }
+    arca_str_slice(path, idx + 1)
+}
+
+// The directory part of `path`: everything up to the last "/", or "".
+export fn parent_dir(path: string) -> string {
+    let idx = rfind(path, "/")
+    if idx < 0 {
+        return ""
+    }
+    arca_str_slice(path, 0, idx)
 }

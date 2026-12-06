@@ -4,17 +4,8 @@
 #include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "http_server.h"
 
-typedef struct {
-    char method[16];
-    char path[512];
-    char query[512];
-    char url[1024];
-    char content_type[128];
-    const char* body;
-    size_t body_len;
-    size_t content_length;
-} ArcaParsedRequest;
 
 int32_t arca_web_parse_http(const char* raw, size_t raw_len, ArcaParsedRequest* out) {
     if (!raw || !out || raw_len == 0) return -1;
@@ -59,12 +50,19 @@ int32_t arca_web_parse_http(const char* raw, size_t raw_len, ArcaParsedRequest* 
     return 0;
 }
 
+/* Eight buffers take turns, so values read one after another
+ * (`?a=1&b=2`) do not overwrite each other. */
+#define ARCA_QUERY_SLOTS 8
+
 const char* arca_web_query_get(const char* url, const char* key) {
-    static __thread char val_buf[512];
+    static __thread char slots[ARCA_QUERY_SLOTS][2048];
+    static __thread size_t next = 0;
+    char* val_buf = slots[next];
+    next = (next + 1) % ARCA_QUERY_SLOTS;
     val_buf[0] = '\0';
-    if (!url || !key) return "";
+    if (!url || !key) return val_buf;
     const char* q = strchr(url, '?');
-    if (!q) return "";
+    if (!q) return val_buf;
     q++;
     size_t klen = strlen(key);
     while (*q) {
@@ -75,7 +73,7 @@ const char* arca_web_query_get(const char* url, const char* key) {
             size_t cur_klen = (size_t)(eq - q);
             if (cur_klen == klen && strncmp(q, key, klen) == 0) {
                 size_t vlen = pair_len - cur_klen - 1;
-                if (vlen >= sizeof(val_buf)) vlen = sizeof(val_buf) - 1;
+                if (vlen >= sizeof(slots[0])) vlen = sizeof(slots[0]) - 1;
                 memcpy(val_buf, eq + 1, vlen);
                 val_buf[vlen] = '\0';
                 return val_buf;
@@ -84,5 +82,5 @@ const char* arca_web_query_get(const char* url, const char* key) {
         if (!amp) break;
         q = amp + 1;
     }
-    return "";
+    return val_buf;
 }
