@@ -1,4 +1,7 @@
 /* Request loop of arca-web: one thread takes one request at a time. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,12 +12,12 @@
 #include <signal.h>
 #include <time.h>
 #include <strings.h>
-#include <sys/event.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "http_server.h"
+#include "web_poll.h"
 
 int64_t arca_web_now_ms(void) {
     struct timespec ts;
@@ -26,7 +29,7 @@ typedef struct {
     int sfd;
     int kq;
     int32_t port;
-    struct kevent events[256];
+    WebPollEvent events[256];
     int nev;
     int idx;
 } ArcaWebServer;
@@ -59,11 +62,9 @@ int64_t arca_web_bind(int32_t port) {
     if (!srv) { close(sfd); return 0; }
     srv->sfd = sfd;
     srv->port = port;
-    srv->kq = kqueue();
+    srv->kq = web_poll_create();
     if (srv->kq < 0) { free(srv); close(sfd); return 0; }
-    struct kevent ev;
-    EV_SET(&ev, sfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
-    kevent(srv->kq, &ev, 1, NULL, 0, NULL);
+    web_poll_add(srv->kq, sfd);
     return (int64_t)(intptr_t)srv;
 }
 
@@ -303,19 +304,18 @@ static int64_t web_next_request_inner(int64_t srv_h, int32_t timeout_ms) {
                 int64_t rem = deadline - arca_web_now_ms();
                 if (!first_wait && rem <= 0) return 0;
                 if (rem < 0) rem = 0;
-                struct timespec ts = { (time_t)(rem / 1000), (long)((rem % 1000) * 1000000L) };
-                srv->nev = kevent(srv->kq, NULL, 0, srv->events, 256, &ts);
+                srv->nev = web_poll_wait(srv->kq, srv->events, 256, (int)rem);
                 first_wait = false;
                 srv->idx = 0;
                 if (srv->nev <= 0) return 0;
             } else {
-                srv->nev = kevent(srv->kq, NULL, 0, srv->events, 256, NULL);
+                srv->nev = web_poll_wait(srv->kq, srv->events, 256, -1);
                 srv->idx = 0;
                 if (srv->nev <= 0) continue;
             }
         }
-        struct kevent ev = srv->events[srv->idx++];
-        int fd = (int)ev.ident;
+        WebPollEvent ev = srv->events[srv->idx++];
+        int fd = ev.fd;
 
         if (fd == srv->sfd) {
             while (1) {
@@ -324,19 +324,17 @@ static int64_t web_next_request_inner(int64_t srv_h, int32_t timeout_ms) {
                 int nd = 1;
                 setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
                 fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
-                struct kevent cev;
-                EV_SET(&cev, cfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
-                kevent(srv->kq, &cev, 1, NULL, 0, NULL);
+                web_poll_add(srv->kq, cfd);
             }
             continue;
         }
 
         int got = arca_web_read_request_tls(fd, &g_cur_req);
         if (got != 1) {
-            if (got == 0 && (ev.flags & EV_EOF)) close(fd);
+            if (got == 0 && ev.is_eof) close(fd);
             continue;
         }
-        if (ev.flags & EV_EOF) g_cur_req.keep_alive = false;
+        if (ev.is_eof) g_cur_req.keep_alive = false;
         return (int64_t)(intptr_t)&g_cur_req;
     }
 }

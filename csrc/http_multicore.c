@@ -1,15 +1,16 @@
-/* Multi-core SO_REUSEPORT kqueue worker loop for arca-web. */
+/* Multi-core SO_REUSEPORT kqueue/epoll worker loop for arca-web. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <sys/event.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <arpa/inet.h>
 #include "http_server.h"
+#include "web_poll.h"
 
 typedef struct {
     int sfd;
@@ -48,20 +49,18 @@ static void* worker_loop(void* raw) {
     MultiWorkerArg* w = (MultiWorkerArg*)raw;
     int sfd = w->is_primary ? w->sfd : open_reuseport_listener(w->port);
     if (sfd < 0) return NULL;
-    int kq = w->is_primary ? w->kq : kqueue();
+    int kq = w->is_primary ? w->kq : web_poll_create();
     if (kq < 0) {
         if (!w->is_primary) close(sfd);
         return NULL;
     }
     if (!w->is_primary) {
-        struct kevent ev;
-        EV_SET(&ev, sfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
-        kevent(kq, &ev, 1, NULL, 0, NULL);
+        web_poll_add(kq, sfd);
     }
 
     ArcaWebRequest tls_req;
     memset(&tls_req, 0, sizeof(tls_req));
-    struct kevent events[256];
+    WebPollEvent events[256];
     int64_t tree_h = w->tree_h;
     ArcaWebDispatchFn cb = w->cb;
     int workers_spawned = 0;
@@ -69,10 +68,10 @@ static void* worker_loop(void* raw) {
     MultiWorkerArg* extras = NULL;
 
     for (;;) {
-        int nev = kevent(kq, NULL, 0, events, 256, NULL);
+        int nev = web_poll_wait(kq, events, 256, -1);
         if (nev <= 0) continue;
         for (int i = 0; i < nev; i++) {
-            int fd = (int)events[i].ident;
+            int fd = events[i].fd;
             if (fd == sfd) {
                 for (;;) {
                     int cfd = accept(sfd, NULL, NULL);
@@ -80,18 +79,16 @@ static void* worker_loop(void* raw) {
                     int nd = 1;
                     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
                     fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
-                    struct kevent cev;
-                    EV_SET(&cev, cfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
-                    kevent(kq, &cev, 1, NULL, 0, NULL);
+                    web_poll_add(kq, cfd);
                 }
                 continue;
             }
             int got = arca_web_read_request_tls(fd, &tls_req);
             if (got != 1) {
-                if (got == 0 && (events[i].flags & EV_EOF)) close(fd);
+                if (got == 0 && events[i].is_eof) close(fd);
                 continue;
             }
-            if (events[i].flags & EV_EOF) tls_req.keep_alive = false;
+            if (events[i].is_eof) tls_req.keep_alive = false;
             arca_request_arena_reset();
             int64_t req_h = (int64_t)(intptr_t)&tls_req;
             int64_t rid = arca_web_radix_match(tree_h, tls_req.method, tls_req.path);
