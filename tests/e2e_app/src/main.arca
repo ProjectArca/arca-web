@@ -22,6 +22,7 @@ fn main() -> i32 {
     let r_sse = 5
     let r_embed = 6
     let r_limited = 7
+    let r_ws = 8
 
     app.get("/health", r_health)
     let api = app.scope("/api/v1")
@@ -31,6 +32,7 @@ fn main() -> i32 {
     app.get("/events", r_sse)
     app.get("/embedded", r_embed)
     app.get("/limited", r_limited)
+    app.get("/ws", r_ws)
 
     let c_mw = cors()
     let auth_mw = bearer_auth("secret-token")
@@ -88,6 +90,17 @@ fn main() -> i32 {
                 continue
             }
             ctx.reply_json(200, "{\"allowed\":true}")
+        } else if route_id == r_ws {
+            let ws_res = ctx.upgrade_ws()
+            if !ws_res.is_err {
+                let ws = ws_res.ok
+                loop {
+                    let msg = ws.recv()
+                    if msg == "" { break }
+                    ws.send("echo:" + msg)
+                }
+                ws.close()
+            }
         } else if route_id == -2 {
             ctx.reply_method_not_allowed()
         } else {

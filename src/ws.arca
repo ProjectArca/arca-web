@@ -1,0 +1,50 @@
+// arca-web: RFC 6455 WebSocket connection handle.
+
+extern fn arca_ws_upgrade(req_h: i64) -> i64
+extern fn arca_ws_last_error() -> string
+extern fn arca_ws_recv(ws_h: i64) -> string
+extern fn arca_ws_send(ws_h: i64, msg: string) -> i32
+extern fn arca_ws_send_binary(ws_h: i64, data: string, len: i64) -> i32
+extern fn arca_ws_last_opcode(ws_h: i64) -> i32
+extern fn arca_ws_is_closed(ws_h: i64) -> i32
+extern fn arca_ws_close(ws_h: i64)
+
+import { Request } from "./request"
+
+export struct WsConn {
+  handle: i64
+}
+
+extend WsConn {
+  export fn upgrade(req: Request) -> WsConn ! string {
+    let h = arca_ws_upgrade(req.handle)
+    if h == 0 {
+      return fail(arca_ws_last_error())
+    }
+    WsConn { handle: h }
+  }
+
+  export fn recv(self) -> string {
+    arca_ws_recv(self.handle)
+  }
+
+  export fn send(self, msg: string) -> i32 {
+    arca_ws_send(self.handle, msg)
+  }
+
+  export fn send_binary(self, data: string, n: i64) -> i32 {
+    arca_ws_send_binary(self.handle, data, n)
+  }
+
+  export fn last_opcode(self) -> i32 {
+    arca_ws_last_opcode(self.handle)
+  }
+
+  export fn is_closed(self) -> bool {
+    arca_ws_is_closed(self.handle) == 1
+  }
+
+  export fn close(self) {
+    arca_ws_close(self.handle)
+  }
+}

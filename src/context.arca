@@ -10,6 +10,7 @@ import { json_escape, json_get } from "./json"
 import { BearerAuth, Cors, Logger, RateLimiter } from "./middleware"
 import { Request } from "./request"
 import { SseStream } from "./sse"
+import { WsConn } from "./ws"
 
 export struct Context {
     req: Request
@@ -147,6 +148,10 @@ extend Context {
 
     export fn sse(self) -> SseStream {
         SseStream.begin(self.req)
+    }
+
+    export fn upgrade_ws(self) -> WsConn ! string {
+        WsConn.upgrade(self.req)
     }
 
     export fn arena(self) -> i64 {
