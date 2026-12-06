@@ -390,8 +390,10 @@ const char* arca_web_req_path(int64_t req_h) {
 }
 const char* arca_web_req_query(int64_t req_h, const char* key) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    if (!r || !key) return "";
-    return arca_web_query_get(r->query, key);
+    if (!r || !key || !r->query[0]) return "";
+    char full[2052];
+    snprintf(full, sizeof(full), "?%s", r->query);
+    return arca_web_query_get(full, key);
 }
 const char* arca_web_req_header(int64_t req_h, const char* name) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
