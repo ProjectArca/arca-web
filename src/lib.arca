@@ -58,6 +58,57 @@ extend App {
         self.router.any(pattern, route_id)
     }
 
+    export fn get_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.get_fn(pattern, handler)
+    }
+
+    export fn post_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.post_fn(pattern, handler)
+    }
+
+    export fn put_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.put_fn(pattern, handler)
+    }
+
+    export fn patch_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.patch_fn(pattern, handler)
+    }
+
+    export fn delete_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.delete_fn(pattern, handler)
+    }
+
+    export fn options_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.options_fn(pattern, handler)
+    }
+
+    export fn any_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.router.any_fn(pattern, handler)
+    }
+
+    export fn dispatch_fn(self, ctx: Context) -> i32 {
+        let rid = self.router.match_req(ctx.req)
+        if rid == -1 {
+            return ctx.reply_not_found()
+        }
+        if rid == -2 {
+            return ctx.reply_method_not_allowed()
+        }
+        if !self.router.has_fn(rid) {
+            return ctx.reply_not_found()
+        }
+        let handler = self.router.get_handler(rid)
+        handler(ctx)
+    }
+
+    export fn serve(self) -> i32 {
+        loop {
+            let ctx = self.next()
+            self.dispatch_fn(ctx)
+        }
+        0
+    }
+
     export fn scope(self, prefix: string) -> RouteGroup {
         self.router.scope(prefix)
     }

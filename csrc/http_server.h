@@ -89,6 +89,9 @@ const char* arca_web_url_decode(const char* s);
 /* radix_router.c */
 int64_t arca_web_radix_create(void);
 int32_t arca_web_radix_add(int64_t tree_h, const char* method, const char* pattern, int64_t route_id);
+int32_t arca_web_radix_add_fn(int64_t tree_h, const char* method, const char* pattern, void* handler);
+int32_t arca_web_radix_has_fn(int64_t route_id);
+void* arca_web_radix_get_fn(int64_t route_id);
 int64_t arca_web_radix_match(int64_t tree_h, const char* method, const char* path);
 const char* arca_web_radix_param(const char* key);
 int32_t arca_web_radix_param_count(void);

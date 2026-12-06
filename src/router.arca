@@ -2,12 +2,16 @@
 
 extern fn arca_web_radix_create() -> i64
 extern fn arca_web_radix_add(tree_h: i64, method: string, pattern: string, route_id: i64) -> i32
+extern fn arca_web_radix_add_fn(tree_h: i64, method: string, pattern: string, handler: fn(Context) -> i32) -> i32
+extern fn arca_web_radix_has_fn(route_id: i64) -> i32
+extern fn arca_web_radix_get_fn(route_id: i64) -> fn(Context) -> i32
 extern fn arca_web_radix_match(tree_h: i64, method: string, path: string) -> i64
 extern fn arca_web_radix_param(key: string) -> string
 extern fn arca_web_radix_param_count() -> i32
 extern fn arca_web_radix_free(tree_h: i64)
 
 import { len, rfind, slice, split, sub } from "std/string"
+import { Context } from "./context"
 import { Request } from "./request"
 
 export struct RouteGroup {
@@ -54,6 +58,38 @@ extend RouteGroup {
     export fn any(self, pattern: string, route_id: i64) -> i32 {
         self.add("*", pattern, route_id)
     }
+
+    export fn add_fn(self, method: string, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.tree_handle, method, self.path(pattern), handler)
+    }
+
+    export fn get_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("GET", pattern, handler)
+    }
+
+    export fn post_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("POST", pattern, handler)
+    }
+
+    export fn put_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("PUT", pattern, handler)
+    }
+
+    export fn patch_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("PATCH", pattern, handler)
+    }
+
+    export fn delete_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("DELETE", pattern, handler)
+    }
+
+    export fn options_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("OPTIONS", pattern, handler)
+    }
+
+    export fn any_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        self.add_fn("*", pattern, handler)
+    }
 }
 
 export struct Router {
@@ -95,6 +131,46 @@ extend Router {
 
     export fn any(self, pattern: string, route_id: i64) -> i32 {
         arca_web_radix_add(self.handle, "*", pattern, route_id)
+    }
+
+    export fn add_fn(self, method: string, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, method, pattern, handler)
+    }
+
+    export fn get_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "GET", pattern, handler)
+    }
+
+    export fn post_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "POST", pattern, handler)
+    }
+
+    export fn put_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "PUT", pattern, handler)
+    }
+
+    export fn patch_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "PATCH", pattern, handler)
+    }
+
+    export fn delete_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "DELETE", pattern, handler)
+    }
+
+    export fn options_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "OPTIONS", pattern, handler)
+    }
+
+    export fn any_fn(self, pattern: string, handler: fn(Context) -> i32) -> i32 {
+        arca_web_radix_add_fn(self.handle, "*", pattern, handler)
+    }
+
+    export fn has_fn(self, route_id: i64) -> bool {
+        arca_web_radix_has_fn(route_id) != 0
+    }
+
+    export fn get_handler(self, route_id: i64) -> fn(Context) -> i32 {
+        arca_web_radix_get_fn(route_id)
     }
 
     export fn scope(self, prefix: string) -> RouteGroup {

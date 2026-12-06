@@ -215,3 +215,26 @@ const char* arca_web_radix_param(const char* key) {
 int32_t arca_web_radix_param_count(void) {
     return g_tls_params.count;
 }
+
+#define ARCA_RADIX_MAX_FN_HANDLERS 256
+#define ARCA_RADIX_FN_BASE 1000000LL
+static void* g_fn_handlers[ARCA_RADIX_MAX_FN_HANDLERS];
+static int g_fn_handler_count = 0;
+
+int32_t arca_web_radix_add_fn(int64_t tree_h, const char* method, const char* pattern, void* handler) {
+    if (!handler || g_fn_handler_count >= ARCA_RADIX_MAX_FN_HANDLERS) return -1;
+    int idx = g_fn_handler_count++;
+    g_fn_handlers[idx] = handler;
+    return arca_web_radix_add(tree_h, method, pattern, ARCA_RADIX_FN_BASE + idx);
+}
+
+int32_t arca_web_radix_has_fn(int64_t route_id) {
+    int64_t idx = route_id - ARCA_RADIX_FN_BASE;
+    return (idx >= 0 && idx < g_fn_handler_count && g_fn_handlers[idx] != NULL) ? 1 : 0;
+}
+
+void* arca_web_radix_get_fn(int64_t route_id) {
+    int64_t idx = route_id - ARCA_RADIX_FN_BASE;
+    if (idx < 0 || idx >= g_fn_handler_count) return NULL;
+    return g_fn_handlers[idx];
+}
