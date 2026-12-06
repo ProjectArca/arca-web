@@ -1,38 +1,139 @@
-// arca-web: Request/Response Context & Per-Request Arena
+// arca-web: Request/Response Context, Middleware Integration & Per-Request Arena.
 
-extern fn arca_request_arena() -> i64
-extern fn arca_request_arena_reset()
-extern fn arca_web_query_get(url: string, key: string) -> string
+extern fn arca_web_arena() -> i64
+extern fn arca_web_arena_reset()
+extern fn arca_web_arena_str(s: string) -> string
+extern fn arca_web_radix_param(key: string) -> string
 
-struct Context {
-    method: string
-    path: string
-    url: string
-    body: string
+import { parse_i64 } from "std/string"
+import { json_get } from "./json"
+import { BearerAuth, Cors, Logger, RateLimiter } from "./middleware"
+import { Request } from "./request"
+import { SseStream } from "./sse"
+
+export struct Context {
+    req: Request
+    start_ms: i64
 }
 
-extend Context {
-    fn query(self, key: string) -> string {
-        arca_web_query_get(self.url, key)
-    }
-
-    fn arena(self) -> i64 {
-        arca_request_arena()
-    }
-}
-
-struct Response {
+export struct Response {
     status: i32
     content_type: string
     body: string
 }
 
 extend Response {
-    fn json(status: i32, body: string) -> Response {
+    export fn json(status: i32, body: string) -> Response {
         Response { status: status, content_type: "application/json", body: body }
     }
 
-    fn text(status: i32, body: string) -> Response {
+    export fn text(status: i32, body: string) -> Response {
         Response { status: status, content_type: "text/plain; charset=utf-8", body: body }
+    }
+}
+
+extend Context {
+    export fn from(req: Request) -> Context {
+        Context { req: req, start_ms: 0 }
+    }
+
+    export fn from_logged(req: Request, log: Logger) -> Context {
+        Context { req: req, start_ms: log.start() }
+    }
+
+    export fn method(self) -> string {
+        self.req.method()
+    }
+
+    export fn path(self) -> string {
+        self.req.path()
+    }
+
+    export fn query(self, key: string) -> string {
+        self.req.query(key)
+    }
+
+    export fn header(self, name: string) -> string {
+        self.req.header(name)
+    }
+
+    export fn body(self) -> string {
+        self.req.body()
+    }
+
+    export fn param(self, key: string) -> string {
+        arca_web_radix_param(key)
+    }
+
+    export fn json_str(self, key: string) -> string {
+        json_get(self.req.body(), key)
+    }
+
+    export fn json_i64(self, key: string) -> i64 {
+        let raw = json_get(self.req.body(), key)
+        parse_i64(raw)
+    }
+
+    export fn is_handled(self) -> bool {
+        self.req.is_handled()
+    }
+
+    export fn use_cors(self, c: Cors) -> bool {
+        if self.req.is_handled() { return false }
+        c.apply(self.req)
+    }
+
+    export fn use_auth(self, a: BearerAuth) -> bool {
+        if self.req.is_handled() { return false }
+        a.apply(self.req)
+    }
+
+    export fn use_rate_limit(self, rl: RateLimiter) -> bool {
+        if self.req.is_handled() { return false }
+        rl.apply(self.req)
+    }
+
+    export fn finish_log(self, log: Logger) {
+        log.finish(self.req, self.start_ms)
+    }
+
+    export fn reply_json(self, status: i32, body: string) -> i32 {
+        self.req.reply_json(status, body)
+    }
+
+    export fn reply_text(self, status: i32, body: string) -> i32 {
+        self.req.reply_text(status, body)
+    }
+
+    export fn reply_html(self, status: i32, body: string) -> i32 {
+        self.req.reply_html(status, body)
+    }
+
+    export fn reply_embedded(self, asset_path: string) -> i32 {
+        self.req.reply_embedded(asset_path)
+    }
+
+    export fn reply_not_found(self) -> i32 {
+        self.req.reply_json(404, "{\"error\":\"Not Found\"}")
+    }
+
+    export fn reply_method_not_allowed(self) -> i32 {
+        self.req.reply_json(405, "{\"error\":\"Method Not Allowed\"}")
+    }
+
+    export fn sse(self) -> SseStream {
+        SseStream.begin(self.req)
+    }
+
+    export fn arena(self) -> i64 {
+        arca_web_arena()
+    }
+
+    export fn arena_str(self, s: string) -> string {
+        arca_web_arena_str(s)
+    }
+
+    export fn arena_reset(self) {
+        arca_web_arena_reset()
     }
 }

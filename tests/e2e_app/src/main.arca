@@ -1,0 +1,99 @@
+import { parse_i64, to_string } from "std/string"
+import { get } from "std/env"
+import { App } from "arca-web"
+import { JsonBuilder } from "arca-web/json"
+import { cors, bearer_auth, rate_limiter } from "arca-web/middleware"
+
+fn main() -> i32 {
+    let port_s = get("WEB_E2E_PORT")
+    let port: i32 = if port_s != "" { parse_i64(port_s) } else { 19181 }
+
+    let app_res = App.bind(port)
+    if app_res.is_err {
+        println("Failed to bind port")
+        return 1
+    }
+    let app = app_res.ok
+
+    let r_health = 1
+    let r_user = 2
+    let r_post = 3
+    let r_files = 4
+    let r_sse = 5
+    let r_embed = 6
+    let r_limited = 7
+
+    app.get("/health", r_health)
+    let api = app.scope("/api/v1")
+    api.get("/users/:id", r_user)
+    api.post("/users", r_post)
+    app.get("/files/*path", r_files)
+    app.get("/events", r_sse)
+    app.get("/embedded", r_embed)
+    app.get("/limited", r_limited)
+
+    let c_mw = cors()
+    let auth_mw = bearer_auth("secret-token")
+    let rl_mw = rate_limiter(2, 10000)
+
+    loop {
+        let ctx = app.next()
+        if !ctx.use_cors(c_mw) {
+            ctx.finish_log(app.log)
+            continue
+        }
+
+        let route_id = app.dispatch(ctx)
+        if route_id == r_health {
+            let jb = JsonBuilder.begin()
+            jb.str("status", "ok")
+            jb.flag("arenaAutoReset", true)
+            ctx.reply_json(200, jb.build())
+        } else if route_id == r_user {
+            if !ctx.use_auth(auth_mw) {
+                ctx.finish_log(app.log)
+                continue
+            }
+            let uid = ctx.param("id")
+            let jb = JsonBuilder.begin()
+            jb.str("id", ctx.arena_str(uid))
+            jb.str("role", "member")
+            ctx.reply_json(200, jb.build())
+        } else if route_id == r_post {
+            if !ctx.use_auth(auth_mw) {
+                ctx.finish_log(app.log)
+                continue
+            }
+            let name = ctx.json_str("name")
+            let age = ctx.json_i64("age")
+            let jb = JsonBuilder.begin()
+            jb.str("created", name)
+            jb.num("age", age)
+            ctx.reply_json(201, jb.build())
+        } else if route_id == r_files {
+            let fp = ctx.param("path")
+            ctx.reply_json(200, "{\"wildcard\":\"" + fp + "\"}")
+        } else if route_id == r_sse {
+            let stream = ctx.sse()
+            stream.send("tick", "one")
+            stream.send_data("[DONE]")
+            stream.close()
+        } else if route_id == r_embed {
+            if ctx.reply_embedded("/index.html") != 0 {
+                ctx.reply_not_found()
+            }
+        } else if route_id == r_limited {
+            if !ctx.use_rate_limit(rl_mw) {
+                ctx.finish_log(app.log)
+                continue
+            }
+            ctx.reply_json(200, "{\"allowed\":true}")
+        } else if route_id == -2 {
+            ctx.reply_method_not_allowed()
+        } else {
+            ctx.reply_not_found()
+        }
+        ctx.finish_log(app.log)
+    }
+    0
+}

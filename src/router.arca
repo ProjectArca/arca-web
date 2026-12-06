@@ -1,67 +1,144 @@
-// arca-web: matching request paths.
-//
-// A pattern is made of literal segments and `{name}` placeholders:
-// `/objects/{bucket}/{key}`. `match` returns the placeholder values of the
-// first segment after the prefix, separated by "\n", or "" when the path does
-// not fit. A trailing `{name...}` placeholder takes the rest of the path,
-// slashes included.
+// arca-web: Radix-tree router supporting :param, *wildcard, groups, and HTTP methods.
 
-export struct Router {
+extern fn arca_web_radix_create() -> i64
+extern fn arca_web_radix_add(tree_h: i64, method: string, pattern: string, route_id: i64) -> i32
+extern fn arca_web_radix_match(tree_h: i64, method: string, path: string) -> i64
+extern fn arca_web_radix_param(key: string) -> string
+extern fn arca_web_radix_param_count() -> i32
+extern fn arca_web_radix_free(tree_h: i64)
+
+import { len, rfind, slice, split, sub } from "std/string"
+import { Request } from "./request"
+
+export struct RouteGroup {
+    tree_handle: i64
     prefix: string
 }
 
+extend RouteGroup {
+    export fn path(self, pattern: string) -> string {
+        if pattern == "/" || len(pattern) == 0 {
+            return self.prefix
+        }
+        self.prefix + pattern
+    }
+
+    export fn add(self, method: string, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.tree_handle, method, self.path(pattern), route_id)
+    }
+
+    export fn get(self, pattern: string, route_id: i64) -> i32 {
+        self.add("GET", pattern, route_id)
+    }
+
+    export fn post(self, pattern: string, route_id: i64) -> i32 {
+        self.add("POST", pattern, route_id)
+    }
+
+    export fn put(self, pattern: string, route_id: i64) -> i32 {
+        self.add("PUT", pattern, route_id)
+    }
+
+    export fn patch(self, pattern: string, route_id: i64) -> i32 {
+        self.add("PATCH", pattern, route_id)
+    }
+
+    export fn delete(self, pattern: string, route_id: i64) -> i32 {
+        self.add("DELETE", pattern, route_id)
+    }
+}
+
+export struct Router {
+    handle: i64
+}
+
 extend Router {
-    fn new(prefix: string) -> Router {
-        Router { prefix: prefix }
+    export fn new() -> Router {
+        Router { handle: arca_web_radix_create() }
     }
 
-    // Whether `path` is this router's prefix or lies below it.
-    fn matches(self, path: string) -> bool {
-        path == self.prefix || starts_with(path, self.prefix + "/")
+    export fn add(self, method: string, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, method, pattern, route_id)
     }
 
-    // The part of `path` below the prefix, without the leading slash.
-    // "" when `path` is the prefix itself; -1 is never returned.
-    fn rest(self, path: string) -> string {
-        if path == self.prefix {
-            return ""
-        }
-        if !self.matches(path) {
-            return path
-        }
-        arca_str_slice(path, arca_str_len(self.prefix) + 1)
+    export fn get(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "GET", pattern, route_id)
+    }
+
+    export fn post(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "POST", pattern, route_id)
+    }
+
+    export fn put(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "PUT", pattern, route_id)
+    }
+
+    export fn patch(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "PATCH", pattern, route_id)
+    }
+
+    export fn delete(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "DELETE", pattern, route_id)
+    }
+
+    export fn options(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "OPTIONS", pattern, route_id)
+    }
+
+    export fn any(self, pattern: string, route_id: i64) -> i32 {
+        arca_web_radix_add(self.handle, "*", pattern, route_id)
+    }
+
+    export fn scope(self, prefix: string) -> RouteGroup {
+        RouteGroup { tree_handle: self.handle, prefix: prefix }
+    }
+
+    export fn match_path(self, method: string, path: string) -> i64 {
+        arca_web_radix_match(self.handle, method, path)
+    }
+
+    export fn match_req(self, req: Request) -> i64 {
+        arca_web_radix_match(self.handle, req.method(), req.path())
+    }
+
+    export fn param(self, key: string) -> string {
+        arca_web_radix_param(key)
+    }
+
+    export fn param_count(self) -> i32 {
+        arca_web_radix_param_count()
+    }
+
+    export fn free(self) {
+        arca_web_radix_free(self.handle)
     }
 }
 
-// The first segment of `path` (up to the next "/" or the end).
 export fn first_segment(path: string) -> string {
-    arca_str_split(path, "/", 0)
+    split(path, "/", 0)
 }
 
-// `path` without its first segment and the slash after it.
 export fn after_first_segment(path: string) -> string {
     let first = first_segment(path)
-    let cut = arca_str_len(first) + 1
-    if cut > arca_str_len(path) {
+    let cut = len(first) + 1
+    if cut > len(path) {
         return ""
     }
-    arca_str_slice(path, cut)
+    slice(path, cut)
 }
 
-// The file name part of `path`: everything after the last "/".
 export fn file_name(path: string) -> string {
     let idx = rfind(path, "/")
     if idx < 0 {
         return path
     }
-    arca_str_slice(path, idx + 1)
+    slice(path, idx + 1)
 }
 
-// The directory part of `path`: everything up to the last "/", or "".
 export fn parent_dir(path: string) -> string {
     let idx = rfind(path, "/")
     if idx < 0 {
         return ""
     }
-    arca_str_slice(path, 0, idx)
+    sub(path, 0, idx)
 }

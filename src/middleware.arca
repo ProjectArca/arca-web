@@ -1,0 +1,123 @@
+// arca-web: Composable middlewares (CORS, Logger, Bearer Auth, Rate Limiter).
+
+extern fn arca_web_now_ms() -> i64
+extern fn arca_web_rl_create(max_req: i32, window_ms: i64) -> i64
+extern fn arca_web_rl_allow(rl_h: i64, key: string) -> i32
+extern fn arca_web_rl_remaining(rl_h: i64, key: string) -> i32
+extern fn arca_web_rl_free(rl_h: i64)
+
+import { to_string } from "std/string"
+import { Request } from "./request"
+
+export struct Cors {
+    allow_origin: string
+    allow_methods: string
+    allow_headers: string
+}
+
+export fn cors() -> Cors {
+    Cors {
+        allow_origin: "*",
+        allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        allow_headers: "Authorization, Content-Type, Accept, Range"
+    }
+}
+
+extend Cors {
+    export fn with_origin(origin: string) -> Cors {
+        Cors {
+            allow_origin: origin,
+            allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+            allow_headers: "Authorization, Content-Type, Accept, Range"
+        }
+    }
+
+    export fn apply(self, req: Request) -> bool {
+        if req.method() == "OPTIONS" {
+            req.reply_preflight(self.allow_methods, self.allow_headers)
+            return false
+        }
+        true
+    }
+}
+
+export struct Logger {
+    prefix: string
+}
+
+export fn logger() -> Logger {
+    Logger { prefix: "[arca-web]" }
+}
+
+extend Logger {
+    export fn start(self) -> i64 {
+        arca_web_now_ms()
+    }
+
+    export fn finish(self, req: Request, start_ms: i64) {
+        let elapsed = arca_web_now_ms() - start_ms
+        let st = req.last_status()
+        println(self.prefix + " " + req.method() + " " + req.path() + " -> " + to_string(st) + " (" + to_string(elapsed) + "ms)")
+    }
+}
+
+export struct BearerAuth {
+    token: string
+    skip_prefix: string
+}
+
+export fn bearer_auth(token: string) -> BearerAuth {
+    BearerAuth { token: token, skip_prefix: "" }
+}
+
+extend BearerAuth {
+    export fn with_skip(token: string, skip_prefix: string) -> BearerAuth {
+        BearerAuth { token: token, skip_prefix: skip_prefix }
+    }
+
+    export fn apply(self, req: Request) -> bool {
+        let hdr = req.header("Authorization")
+        let expected = "Bearer " + self.token
+        if hdr == expected {
+            return true
+        }
+        req.reply_json(401, "{\"error\":\"Unauthorized\"}")
+        false
+    }
+}
+
+export struct RateLimiter {
+    handle: i64
+    max_req: i32
+}
+
+export fn rate_limiter(max_req: i32, window_ms: i64) -> RateLimiter {
+    RateLimiter {
+        handle: arca_web_rl_create(max_req, window_ms),
+        max_req: max_req
+    }
+}
+
+extend RateLimiter {
+    export fn allow(self, key: string) -> bool {
+        arca_web_rl_allow(self.handle, key) != 0
+    }
+
+    export fn remaining(self, key: string) -> i32 {
+        arca_web_rl_remaining(self.handle, key)
+    }
+
+    export fn apply(self, req: Request) -> bool {
+        let forwarded = req.header("X-Client-Id")
+        let key = if forwarded != "" { forwarded } else { req.peer_ip() }
+        if arca_web_rl_allow(self.handle, key) == 0 {
+            req.reply_headers(429, "application/json", "Retry-After: 1\r\n", "{\"error\":\"Too Many Requests\"}")
+            return false
+        }
+        true
+    }
+
+    export fn free(self) {
+        arca_web_rl_free(self.handle)
+    }
+}

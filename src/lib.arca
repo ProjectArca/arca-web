@@ -1,18 +1,75 @@
-// arca-web: Public WebApp Entrypoint (0.2026.12)
+// arca-web: High-Level Web Framework Entrypoint (0.2026.12)
 
 extern fn arca_web_listen(host: string, port: i32) -> i32
 
-struct WebApp {
+import { Context } from "./context"
+import { Logger, logger } from "./middleware"
+import { RouteGroup, Router } from "./router"
+import { Server } from "./server"
+
+export struct App {
+    server: Server
+    router: Router
+    log: Logger
+}
+
+extend App {
+    export fn bind(port: i32) -> App ! string {
+        let srv = Server.bind(port)?
+        let r = Router.new()
+        let l = logger()
+        App {
+            server: srv,
+            router: r,
+            log: l
+        }
+    }
+
+    export fn next(self) -> Context {
+        let req = self.server.next_request()
+        Context.from_logged(req, self.log)
+    }
+
+    export fn get(self, pattern: string, route_id: i64) -> i32 {
+        self.router.get(pattern, route_id)
+    }
+
+    export fn post(self, pattern: string, route_id: i64) -> i32 {
+        self.router.post(pattern, route_id)
+    }
+
+    export fn put(self, pattern: string, route_id: i64) -> i32 {
+        self.router.put(pattern, route_id)
+    }
+
+    export fn patch(self, pattern: string, route_id: i64) -> i32 {
+        self.router.patch(pattern, route_id)
+    }
+
+    export fn delete(self, pattern: string, route_id: i64) -> i32 {
+        self.router.delete(pattern, route_id)
+    }
+
+    export fn scope(self, prefix: string) -> RouteGroup {
+        self.router.scope(prefix)
+    }
+
+    export fn dispatch(self, ctx: Context) -> i64 {
+        self.router.match_req(ctx.req)
+    }
+}
+
+export struct WebApp {
     host: string
     port: i32
 }
 
 extend WebApp {
-    fn new(host: string, port: i32) -> WebApp {
+    export fn new(host: string, port: i32) -> WebApp {
         WebApp { host: host, port: port }
     }
 
-    fn listen(self) -> i32 {
+    export fn listen(self) -> i32 {
         arca_web_listen(self.host, self.port)
     }
 }

@@ -1,24 +1,52 @@
-// arca-web: Server-Sent Events (SSE) & Upstream Streaming
+// arca-web: Server-Sent Events (SSE) & Upstream Streaming.
 
 extern fn arca_http_sse_begin(fd: i32) -> i32
 extern fn arca_http_sse_send(fd: i32, event: string, data: string) -> i32
 extern fn arca_web_client_stream_forward(client_fd: i32, url: string, method: string, body: string) -> i32
+extern fn arca_web_sse_begin(req_h: i64) -> i32
+extern fn arca_web_sse_send(req_h: i64, event: string, data: string) -> i32
+extern fn arca_web_sse_close(req_h: i64) -> i32
 
-struct SseWriter {
+import { Request } from "./request"
+
+export struct SseStream {
+    req_handle: i64
+}
+
+extend SseStream {
+    export fn begin(req: Request) -> SseStream {
+        arca_web_sse_begin(req.handle)
+        SseStream { req_handle: req.handle }
+    }
+
+    export fn send(self, event: string, data: string) -> i32 {
+        arca_web_sse_send(self.req_handle, event, data)
+    }
+
+    export fn send_data(self, data: string) -> i32 {
+        arca_web_sse_send(self.req_handle, "", data)
+    }
+
+    export fn close(self) -> i32 {
+        arca_web_sse_close(self.req_handle)
+    }
+}
+
+export struct SseWriter {
     fd: i32
 }
 
 extend SseWriter {
-    fn open(fd: i32) -> SseWriter {
-        arca_http_sse_begin(fd);
+    export fn open(fd: i32) -> SseWriter {
+        arca_http_sse_begin(fd)
         SseWriter { fd: fd }
     }
 
-    fn send(self, event: string, data: string) -> i32 {
+    export fn send(self, event: string, data: string) -> i32 {
         arca_http_sse_send(self.fd, event, data)
     }
 
-    fn proxy_stream(self, url: string, method: string, body: string) -> i32 {
+    export fn proxy_stream(self, url: string, method: string, body: string) -> i32 {
         arca_web_client_stream_forward(self.fd, url, method, body)
     }
 }

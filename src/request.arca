@@ -6,9 +6,16 @@ extern fn arca_web_req_query(req_h: i64, key: string) -> string
 extern fn arca_web_req_header(req_h: i64, name: string) -> string
 extern fn arca_web_req_body(req_h: i64) -> string
 extern fn arca_web_req_body_len(req_h: i64) -> i64
+extern fn arca_web_req_fd(req_h: i64) -> i32
+extern fn arca_web_req_peer_ip(req_h: i64) -> string
+extern fn arca_web_req_is_handled(req_h: i64) -> i32
+extern fn arca_web_req_last_status(req_h: i64) -> i32
+extern fn arca_web_req_mark_handled(req_h: i64, status: i32)
+extern fn arca_web_req_add_header(req_h: i64, line: string)
 extern fn arca_web_reply(req_h: i64, status: i32, content_type: string, body: string) -> i32
 extern fn arca_web_reply_headers(req_h: i64, status: i32, content_type: string, extra_headers: string, body: string) -> i32
 extern fn arca_web_reply_file(req_h: i64, status: i32, content_type: string, extra_headers: string, file_path: string) -> i32
+extern fn arca_web_reply_embedded(req_h: i64, path: string) -> i32
 extern fn arca_web_write_req_body_file(req_h: i64, file_path: string) -> i64
 
 export struct Request {
@@ -16,74 +23,91 @@ export struct Request {
 }
 
 extend Request {
-    fn is_valid(self) -> bool {
+    export fn is_valid(self) -> bool {
         self.handle != 0
     }
 
-    fn method(self) -> string {
+    export fn method(self) -> string {
         arca_web_req_method(self.handle)
     }
 
-    // The path without the query string, still percent-encoded.
-    fn path(self) -> string {
+    export fn path(self) -> string {
         arca_web_req_path(self.handle)
     }
 
-    // Value of `key` in the query string; "" when it is absent.
-    fn query(self, key: string) -> string {
+    export fn query(self, key: string) -> string {
         arca_web_req_query(self.handle, key)
     }
 
-    // Value of the header `name`; "" when it is absent.
-    fn header(self, name: string) -> string {
+    export fn header(self, name: string) -> string {
         arca_web_req_header(self.handle, name)
     }
 
-    fn body(self) -> string {
+    export fn body(self) -> string {
         arca_web_req_body(self.handle)
     }
 
-    fn body_len(self) -> i64 {
+    export fn body_len(self) -> i64 {
         arca_web_req_body_len(self.handle)
     }
 
-    // Write the request body to `file_path`. Returns the number of bytes
-    // written, or -1 when the file cannot be written.
-    fn save_body(self, file_path: string) -> i64 {
+    export fn fd(self) -> i32 {
+        arca_web_req_fd(self.handle)
+    }
+
+    export fn peer_ip(self) -> string {
+        arca_web_req_peer_ip(self.handle)
+    }
+
+    export fn is_handled(self) -> bool {
+        arca_web_req_is_handled(self.handle) != 0
+    }
+
+    export fn last_status(self) -> i32 {
+        arca_web_req_last_status(self.handle)
+    }
+
+    export fn add_header(self, line: string) {
+        arca_web_req_add_header(self.handle, line)
+    }
+
+    export fn mark_handled(self, status: i32) {
+        arca_web_req_mark_handled(self.handle, status)
+    }
+
+    export fn save_body(self, file_path: string) -> i64 {
         arca_web_write_req_body_file(self.handle, file_path)
     }
 
-    // Answer with `body`. The value is the status code sent.
-    fn reply(self, status: i32, content_type: string, body: string) -> i32 {
+    export fn reply(self, status: i32, content_type: string, body: string) -> i32 {
         arca_web_reply(self.handle, status, content_type, body)
     }
 
-    // Answer with extra raw header lines; each must end with "\r\n".
-    fn reply_headers(self, status: i32, content_type: string, extra_headers: string, body: string) -> i32 {
+    export fn reply_headers(self, status: i32, content_type: string, extra_headers: string, body: string) -> i32 {
         arca_web_reply_headers(self.handle, status, content_type, extra_headers, body)
     }
 
-    // Answer with the contents of `file_path`. Returns -1 when the file
-    // cannot be read; nothing is sent then.
-    fn reply_file(self, status: i32, content_type: string, extra_headers: string, file_path: string) -> i32 {
+    export fn reply_file(self, status: i32, content_type: string, extra_headers: string, file_path: string) -> i32 {
         arca_web_reply_file(self.handle, status, content_type, extra_headers, file_path)
     }
 
-    fn reply_json(self, status: i32, body: string) -> i32 {
+    export fn reply_embedded(self, asset_path: string) -> i32 {
+        arca_web_reply_embedded(self.handle, asset_path)
+    }
+
+    export fn reply_json(self, status: i32, body: string) -> i32 {
         self.reply(status, "application/json", body)
     }
 
-    fn reply_text(self, status: i32, body: string) -> i32 {
+    export fn reply_text(self, status: i32, body: string) -> i32 {
         self.reply(status, "text/plain; charset=utf-8", body)
     }
 
-    fn reply_html(self, status: i32, body: string) -> i32 {
+    export fn reply_html(self, status: i32, body: string) -> i32 {
         self.reply(status, "text/html; charset=utf-8", body)
     }
 
-    // Answer an OPTIONS preflight for `methods` (comma-separated) and close
-    // the exchange; `allow_headers` names the request headers accepted.
-    fn reply_preflight(self, methods: string, allow_headers: string) -> i32 {
+    export fn reply_preflight(self, methods: string, allow_headers: string) -> i32 {
         self.reply_headers(
             204,
             "text/plain",

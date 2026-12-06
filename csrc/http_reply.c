@@ -92,23 +92,42 @@ static uint8_t* web_format_head(size_t* out_len, int status, const char* content
     return head;
 }
 
-static void web_finish(ArcaWebRequest* r) {
-    if (!r->keep_alive) close(r->fd);
+static void web_finish(ArcaWebRequest* r, int32_t status) {
+    r->handled = 1;
+    r->last_status = status;
+    if (!r->keep_alive && r->fd >= 0) {
+        close(r->fd);
+        r->fd = -1;
+    }
+}
+
+int32_t arca_web_reply_bytes(int64_t req_h, int32_t status, const char* content_type,
+                             const char* extra_headers, const uint8_t* data, size_t len) {
+    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
+    if (!r || r->fd < 0) return -1;
+    char combined[4096];
+    combined[0] = '\0';
+    if (r->extra_headers[0] && extra_headers && extra_headers[0]) {
+        snprintf(combined, sizeof(combined), "%s%s", r->extra_headers, extra_headers);
+    } else if (r->extra_headers[0]) {
+        snprintf(combined, sizeof(combined), "%s", r->extra_headers);
+    } else if (extra_headers && extra_headers[0]) {
+        snprintf(combined, sizeof(combined), "%s", extra_headers);
+    }
+    size_t hlen = 0;
+    uint8_t* head = web_format_head(&hlen, status, content_type, len, combined, r->keep_alive);
+    if (!head) return -1;
+    web_send_all(r->fd, head, hlen);
+    free(head);
+    if (data && len > 0) web_send_all(r->fd, data, len);
+    web_finish(r, status);
+    return 0;
 }
 
 int32_t arca_web_reply_headers(int64_t req_h, int32_t status, const char* content_type,
                                const char* extra_headers, const char* body) {
-    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    if (!r) return -1;
     size_t blen = body ? strlen(body) : 0;
-    size_t hlen = 0;
-    uint8_t* head = web_format_head(&hlen, status, content_type, blen, extra_headers, r->keep_alive);
-    if (!head) return -1;
-    web_send_all(r->fd, head, hlen);
-    free(head);
-    if (blen > 0) web_send_all(r->fd, (const uint8_t*)body, blen);
-    web_finish(r);
-    return 0;
+    return arca_web_reply_bytes(req_h, status, content_type, extra_headers, (const uint8_t*)body, blen);
 }
 
 int32_t arca_web_reply(int64_t req_h, int32_t status, const char* content_type, const char* body) {
@@ -129,15 +148,9 @@ int32_t arca_web_reply_file(int64_t req_h, int32_t status, const char* content_t
     size_t rd = (sz > 0) ? fread(buf, 1, (size_t)sz, f) : 0;
     fclose(f);
 
-    size_t hlen = 0;
-    uint8_t* head = web_format_head(&hlen, status, content_type, rd, extra_headers, r->keep_alive);
-    if (!head) { free(buf); return -1; }
-    web_send_all(r->fd, head, hlen);
-    free(head);
-    if (rd > 0) web_send_all(r->fd, buf, rd);
+    int32_t rc = arca_web_reply_bytes(req_h, status, content_type, extra_headers, buf, rd);
     free(buf);
-    web_finish(r);
-    return 0;
+    return rc;
 }
 
 int64_t arca_web_write_req_body_file(int64_t req_h, const char* file_path) {

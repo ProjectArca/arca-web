@@ -1,29 +1,69 @@
-// arca-web: reading values out of JSON without a document model.
-//
-// These helpers look a top-level `"key"` up in a flat JSON object. They do not
-// parse nested objects or arrays: a key that appears inside a nested value is
-// found like any other.
+// arca-web: JSON body parsing and zero-copy/arena JSON serialization.
 
 extern fn arca_web_json_get(json: string, key: string) -> string
 extern fn arca_web_json_escape(s: string) -> string
 extern fn arca_web_url_decode(s: string) -> string
+extern fn arca_web_json_buf_new() -> i64
+extern fn arca_web_json_buf_str(jb_h: i64, key: string, val: string)
+extern fn arca_web_json_buf_i64(jb_h: i64, key: string, val: i64)
+extern fn arca_web_json_buf_bool(jb_h: i64, key: string, val: i32)
+extern fn arca_web_json_buf_raw(jb_h: i64, key: string, raw_json: string)
+extern fn arca_web_json_buf_finish(jb_h: i64) -> string
 
-// Value of the string or number field `key`; "" when it is absent.
 export fn json_get(json: string, key: string) -> string {
     arca_web_json_get(json, key)
 }
 
-// `s` with the characters that cannot appear in a JSON string escaped.
 export fn json_escape(s: string) -> string {
     arca_web_json_escape(s)
 }
 
-// Percent-decode `s`, turning "+" into a space.
 export fn url_decode(s: string) -> string {
     arca_web_url_decode(s)
 }
 
-// `key` as a quoted, escaped JSON string field.
 export fn json_field(key: string, value: string) -> string {
-    "\"" + key + "\":\"" + json_escape(value) + "\""
+    "\"" + json_escape(key) + "\":\"" + json_escape(value) + "\""
 }
+
+export fn json_int(key: string, value: i64) -> string {
+    "\"" + json_escape(key) + "\":" + to_string(value)
+}
+
+export fn json_bool(key: string, value: bool) -> string {
+    let b = if value { "true" } else { "false" }
+    "\"" + json_escape(key) + "\":" + b
+}
+
+export struct JsonBuilder {
+    handle: i64
+}
+
+extend JsonBuilder {
+    export fn begin() -> JsonBuilder {
+        JsonBuilder { handle: arca_web_json_buf_new() }
+    }
+
+    export fn str(self, key: string, val: string) {
+        arca_web_json_buf_str(self.handle, key, val)
+    }
+
+    export fn num(self, key: string, val: i64) {
+        arca_web_json_buf_i64(self.handle, key, val)
+    }
+
+    export fn flag(self, key: string, val: bool) {
+        let v = if val { 1 } else { 0 }
+        arca_web_json_buf_bool(self.handle, key, v)
+    }
+
+    export fn raw(self, key: string, raw_json: string) {
+        arca_web_json_buf_raw(self.handle, key, raw_json)
+    }
+
+    export fn build(self) -> string {
+        arca_web_json_buf_finish(self.handle)
+    }
+}
+
+import { to_string } from "std/string"

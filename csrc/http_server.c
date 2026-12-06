@@ -217,6 +217,13 @@ static int web_read_request(int fd) {
     memset(&g_cur_req, 0, sizeof(g_cur_req));
     g_cur_req.fd = fd;
     g_cur_req.raw = raw;
+    struct sockaddr_in peer;
+    socklen_t plen = sizeof(peer);
+    if (getpeername(fd, (struct sockaddr*)&peer, &plen) == 0) {
+        inet_ntop(AF_INET, &peer.sin_addr, g_cur_req.peer_ip, sizeof(g_cur_req.peer_ip));
+    } else {
+        snprintf(g_cur_req.peer_ip, sizeof(g_cur_req.peer_ip), "local");
+    }
     snprintf(g_cur_req.method, sizeof(g_cur_req.method), "%s", method);
     char* qm = strchr(url, '?');
     if (qm) {
@@ -242,6 +249,7 @@ failed:
 }
 
 int64_t arca_web_next_request(int64_t srv_h) {
+    arca_request_arena_reset();
     ArcaWebServer* srv = (ArcaWebServer*)(intptr_t)srv_h;
     if (!srv) return 0;
 
@@ -315,4 +323,8 @@ int64_t arca_web_req_body_len(int64_t req_h) {
 int32_t arca_web_req_fd(int64_t req_h) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
     return r ? r->fd : -1;
+}
+const char* arca_web_req_peer_ip(int64_t req_h) {
+    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
+    return (r && r->peer_ip[0]) ? r->peer_ip : "local";
 }
