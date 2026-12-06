@@ -6,7 +6,7 @@ extern fn arca_web_arena_str(s: string) -> string
 extern fn arca_web_radix_param(key: string) -> string
 
 import { parse_i64 } from "std/string"
-import { json_get } from "./json"
+import { json_escape, json_get } from "./json"
 import { BearerAuth, Cors, Logger, RateLimiter } from "./middleware"
 import { Request } from "./request"
 import { SseStream } from "./sse"
@@ -61,6 +61,18 @@ extend Context {
         self.req.body()
     }
 
+    export fn req_fd(self) -> i32 {
+        self.req.fd()
+    }
+
+    export fn raw_req(self) -> Request {
+        self.req
+    }
+
+    export fn save_body(self, file_path: string) -> i64 {
+        self.req.save_body(file_path)
+    }
+
     export fn param(self, key: string) -> string {
         arca_web_radix_param(key)
     }
@@ -107,6 +119,18 @@ extend Context {
 
     export fn reply_html(self, status: i32, body: string) -> i32 {
         self.req.reply_html(status, body)
+    }
+
+    export fn reply_headers(self, status: i32, content_type: string, extra_headers: string, body: string) -> i32 {
+        self.req.reply_headers(status, content_type, extra_headers, body)
+    }
+
+    export fn reply_file(self, status: i32, content_type: string, extra_headers: string, file_path: string) -> i32 {
+        self.req.reply_file(status, content_type, extra_headers, file_path)
+    }
+
+    export fn reply_err(self, status: i32, msg: string) -> i32 {
+        self.req.reply_json(status, "{\"error\":\"" + json_escape(msg) + "\"}")
     }
 
     export fn reply_embedded(self, asset_path: string) -> i32 {

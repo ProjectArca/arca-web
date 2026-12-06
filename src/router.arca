@@ -46,6 +46,14 @@ extend RouteGroup {
     export fn delete(self, pattern: string, route_id: i64) -> i32 {
         self.add("DELETE", pattern, route_id)
     }
+
+    export fn options(self, pattern: string, route_id: i64) -> i32 {
+        self.add("OPTIONS", pattern, route_id)
+    }
+
+    export fn any(self, pattern: string, route_id: i64) -> i32 {
+        self.add("*", pattern, route_id)
+    }
 }
 
 export struct Router {

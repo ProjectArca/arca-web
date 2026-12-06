@@ -6,8 +6,13 @@ extern fn arca_web_client_stream_forward(client_fd: i32, url: string, method: st
 extern fn arca_web_sse_begin(req_h: i64) -> i32
 extern fn arca_web_sse_send(req_h: i64, event: string, data: string) -> i32
 extern fn arca_web_sse_close(req_h: i64) -> i32
+extern fn arca_web_http_call(url: string, method: string, headers: string, body: string, stream_fd: i32) -> string
 
 import { Request } from "./request"
+
+export fn http_call(url: string, method: string, headers: string, body: string, stream_fd: i32) -> string {
+    arca_web_http_call(url, method, headers, body, stream_fd)
+}
 
 export struct SseStream {
     req_handle: i64

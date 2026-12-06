@@ -1,10 +1,15 @@
-// arca-web: MIME types, static files on disk, and --embed-dir static assets.
+// arca-web: MIME types, static files on disk, file concatenation, and --embed-dir assets.
 
 extern fn arca_web_mime_type(path: string) -> string
+extern fn arca_web_concat_files(part_paths_nl: string, out_path: string) -> i64
 
 import { exists } from "std/fs"
 import { contains, ends_with } from "std/string"
 import { Request } from "./request"
+
+export fn concat_files(part_paths_nl: string, out_path: string) -> i64 {
+    arca_web_concat_files(part_paths_nl, out_path)
+}
 
 export fn mime_type(path: string) -> string {
     arca_web_mime_type(path)

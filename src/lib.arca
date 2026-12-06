@@ -50,12 +50,24 @@ extend App {
         self.router.delete(pattern, route_id)
     }
 
+    export fn options(self, pattern: string, route_id: i64) -> i32 {
+        self.router.options(pattern, route_id)
+    }
+
+    export fn any(self, pattern: string, route_id: i64) -> i32 {
+        self.router.any(pattern, route_id)
+    }
+
     export fn scope(self, prefix: string) -> RouteGroup {
         self.router.scope(prefix)
     }
 
     export fn dispatch(self, ctx: Context) -> i64 {
         self.router.match_req(ctx.req)
+    }
+
+    export fn param(self, key: string) -> string {
+        self.router.param(key)
     }
 }
 
