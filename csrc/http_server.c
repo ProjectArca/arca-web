@@ -199,8 +199,11 @@ const char* arca_web_mime_type(const char* path) {
 }
 
 // === High-Performance kqueue Request-Loop API for Pure-Arca Apps ===
+#include <stdbool.h>
+#include <ctype.h>
 #include <netinet/tcp.h>
 #include <sys/stat.h>
+extern const char* arca_web_query_get(const char* url, const char* key);
 
 typedef struct {
     int sfd;
