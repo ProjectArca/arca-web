@@ -63,3 +63,143 @@ int32_t arca_web_client_stream_forward(int32_t client_fd, const char* url, const
     close(ufd);
     return 0;
 }
+
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+
+static int parse_http_url(const char* url, char* scheme, char* host, int* port, char* path) {
+    snprintf(scheme, 16, "http");
+    *port = 80;
+    snprintf(path, 512, "/");
+    const char* p = strstr(url, "://");
+    if (p) {
+        size_t slen = (size_t)(p - url);
+        if (slen >= 16) slen = 15;
+        memcpy(scheme, url, slen);
+        scheme[slen] = '\0';
+        p += 3;
+    } else p = url;
+    if (strcmp(scheme, "https") == 0) *port = 443;
+
+    const char* slash = strchr(p, '/');
+    char hp[256];
+    if (slash) {
+        size_t hlen = (size_t)(slash - p);
+        if (hlen >= sizeof(hp)) hlen = sizeof(hp) - 1;
+        memcpy(hp, p, hlen);
+        hp[hlen] = '\0';
+        snprintf(path, 512, "%s", slash);
+    } else snprintf(hp, sizeof(hp), "%s", p);
+
+    char* colon = strchr(hp, ':');
+    if (colon) { *colon = '\0'; *port = atoi(colon + 1); }
+    snprintf(host, 256, "%s", hp);
+    return host[0] != '\0';
+}
+
+// Returns "<status>\n<body>" or "" on connection error. If stream_fd >= 0 and status 2xx, streams SSE to stream_fd.
+const char* arca_web_http_call(const char* url, const char* method, const char* headers, const char* body, int32_t stream_fd) {
+    static char* g_resp_buf = NULL;
+    if (g_resp_buf) { free(g_resp_buf); g_resp_buf = NULL; }
+
+    char scheme[16], host[256], path[512];
+    int port = 80;
+    if (!url || !parse_http_url(url, scheme, host, &port, path)) return "";
+
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    char pstr[16]; snprintf(pstr, sizeof(pstr), "%d", port);
+    if (getaddrinfo(host, pstr, &hints, &res) != 0 || !res) return "";
+
+    int fd = -1;
+    for (struct addrinfo* rp = res; rp != NULL; rp = rp->ai_next) {
+        fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv = { 15, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, rp->ai_addr, rp->ai_addrlen) == 0) break;
+        close(fd); fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return "";
+
+    SSL_CTX* ctx = NULL;
+    SSL* ssl = NULL;
+    if (strcmp(scheme, "https") == 0) {
+        ctx = SSL_CTX_new(TLS_client_method());
+        ssl = SSL_new(ctx);
+        SSL_set_tlsext_host_name(ssl, host);
+        SSL_set_fd(ssl, fd);
+        if (SSL_connect(ssl) <= 0) {
+            SSL_free(ssl); SSL_CTX_free(ctx); close(fd); return "";
+        }
+    }
+
+    size_t blen = body ? strlen(body) : 0;
+    size_t req_cap = 2048 + blen + (headers ? strlen(headers) : 0);
+    char* req_str = (char*)malloc(req_cap);
+    int hlen = snprintf(req_str, req_cap,
+        "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n",
+        method ? method : "POST", path, host, blen, headers ? headers : "");
+    if (blen > 0) memcpy(req_str + hlen, body, blen);
+    size_t total_req = (size_t)hlen + blen;
+
+    size_t sent = 0;
+    while (sent < total_req) {
+        ssize_t n = ssl ? SSL_write(ssl, req_str + sent, (int)(total_req - sent))
+                        : send(fd, req_str + sent, total_req - sent, 0);
+        if (n <= 0) break;
+        sent += (size_t)n;
+    }
+    free(req_str);
+
+    size_t cap = 8192, total = 0;
+    char* raw = (char*)malloc(cap);
+    int hdr_parsed = 0, status = 502;
+    size_t hdr_end_pos = 0;
+    char chunk[4096];
+    while (1) {
+        ssize_t n = ssl ? SSL_read(ssl, chunk, sizeof(chunk)) : recv(fd, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        if (total + (size_t)n + 1 >= cap) {
+            cap = (total + (size_t)n + 1) * 2;
+            raw = (char*)realloc(raw, cap);
+        }
+        memcpy(raw + total, chunk, (size_t)n);
+        total += (size_t)n;
+        raw[total] = '\0';
+
+        if (!hdr_parsed) {
+            char* he = strstr(raw, "\r\n\r\n");
+            if (he) {
+                hdr_parsed = 1;
+                hdr_end_pos = (size_t)(he - raw) + 4;
+                sscanf(raw, "HTTP/%*s %d", &status);
+                if (stream_fd >= 0 && status >= 200 && status < 300) {
+                    const char* sse_hdr =
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+                        "Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+                    send(stream_fd, sse_hdr, strlen(sse_hdr), 0);
+                    if (total > hdr_end_pos) send(stream_fd, raw + hdr_end_pos, total - hdr_end_pos, 0);
+                }
+            }
+        } else if (stream_fd >= 0 && status >= 200 && status < 300) {
+            send(stream_fd, chunk, (size_t)n, 0);
+        }
+    }
+    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+    if (ctx) SSL_CTX_free(ctx);
+    close(fd);
+
+    if (!hdr_parsed) { free(raw); return ""; }
+    size_t out_len = total - hdr_end_pos;
+    g_resp_buf = (char*)malloc(out_len + 32);
+    int prefix_len = snprintf(g_resp_buf, 32, "%d\n", status);
+    memcpy(g_resp_buf + prefix_len, raw + hdr_end_pos, out_len);
+    g_resp_buf[prefix_len + out_len] = '\0';
+    free(raw);
+    return g_resp_buf;
+}
