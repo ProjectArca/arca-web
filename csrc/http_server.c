@@ -22,26 +22,6 @@ int64_t arca_web_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-const char* arca_web_mime_type(const char* path) {
-    if (!path) return "application/octet-stream";
-    const char* dot = strrchr(path, '.');
-    if (!dot) return "application/octet-stream";
-    if (strcmp(dot, ".html") == 0 || strcmp(dot, ".htm") == 0) return "text/html; charset=utf-8";
-    if (strcmp(dot, ".js") == 0) return "application/javascript; charset=utf-8";
-    if (strcmp(dot, ".css") == 0) return "text/css; charset=utf-8";
-    if (strcmp(dot, ".json") == 0) return "application/json";
-    if (strcmp(dot, ".txt") == 0) return "text/plain; charset=utf-8";
-    if (strcmp(dot, ".svg") == 0) return "image/svg+xml";
-    if (strcmp(dot, ".png") == 0) return "image/png";
-    if (strcmp(dot, ".jpg") == 0 || strcmp(dot, ".jpeg") == 0) return "image/jpeg";
-    if (strcmp(dot, ".gif") == 0) return "image/gif";
-    if (strcmp(dot, ".ico") == 0) return "image/x-icon";
-    if (strcmp(dot, ".pdf") == 0) return "application/pdf";
-    if (strcmp(dot, ".xml") == 0) return "application/xml";
-    if (strcmp(dot, ".wasm") == 0) return "application/wasm";
-    return "application/octet-stream";
-}
-
 typedef struct {
     int sfd;
     int kq;
@@ -309,16 +289,30 @@ failed:
     return -1;
 }
 
-int64_t arca_web_next_request(int64_t srv_h) {
+static int64_t web_next_request_inner(int64_t srv_h, int32_t timeout_ms) {
     arca_request_arena_reset();
     ArcaWebServer* srv = (ArcaWebServer*)(intptr_t)srv_h;
     if (!srv) return 0;
 
+    int64_t deadline = (timeout_ms >= 0) ? (arca_web_now_ms() + timeout_ms) : 0;
+    bool first_wait = true;
+
     while (1) {
         if (srv->idx >= srv->nev) {
-            srv->nev = kevent(srv->kq, NULL, 0, srv->events, 256, NULL);
-            srv->idx = 0;
-            if (srv->nev <= 0) continue;
+            if (timeout_ms >= 0) {
+                int64_t rem = deadline - arca_web_now_ms();
+                if (!first_wait && rem <= 0) return 0;
+                if (rem < 0) rem = 0;
+                struct timespec ts = { (time_t)(rem / 1000), (long)((rem % 1000) * 1000000L) };
+                srv->nev = kevent(srv->kq, NULL, 0, srv->events, 256, &ts);
+                first_wait = false;
+                srv->idx = 0;
+                if (srv->nev <= 0) return 0;
+            } else {
+                srv->nev = kevent(srv->kq, NULL, 0, srv->events, 256, NULL);
+                srv->idx = 0;
+                if (srv->nev <= 0) continue;
+            }
         }
         struct kevent ev = srv->events[srv->idx++];
         int fd = (int)ev.ident;
@@ -347,14 +341,16 @@ int64_t arca_web_next_request(int64_t srv_h) {
     }
 }
 
-const char* arca_web_req_method(int64_t req_h) {
-    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    return r ? r->method : "";
+int64_t arca_web_next_request(int64_t srv_h) {
+    return web_next_request_inner(srv_h, -1);
 }
-const char* arca_web_req_path(int64_t req_h) {
-    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    return r ? r->path : "";
+
+int64_t arca_web_next_request_timeout(int64_t srv_h, int32_t timeout_ms) {
+    return web_next_request_inner(srv_h, timeout_ms < 0 ? 0 : timeout_ms);
 }
+
+const char* arca_web_req_method(int64_t req_h) { ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h; return r ? r->method : ""; }
+const char* arca_web_req_path(int64_t req_h) { ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h; return r ? r->path : ""; }
 const char* arca_web_req_query(int64_t req_h, const char* key) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
     if (!r || !key || !r->query[0]) return "";
@@ -372,18 +368,9 @@ const char* arca_web_req_header(int64_t req_h, const char* name) {
     if (r && name) web_extract_hdr(r->headers, name, buf, 1024);
     return buf;
 }
-const char* arca_web_req_body(int64_t req_h) {
-    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    return (r && r->body) ? r->body : "";
-}
-int64_t arca_web_req_body_len(int64_t req_h) {
-    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    return r ? (int64_t)r->body_len : 0;
-}
-int32_t arca_web_req_fd(int64_t req_h) {
-    ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    return r ? r->fd : -1;
-}
+const char* arca_web_req_body(int64_t req_h) { ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h; return (r && r->body) ? r->body : ""; }
+int64_t arca_web_req_body_len(int64_t req_h) { ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h; return r ? (int64_t)r->body_len : 0; }
+int32_t arca_web_req_fd(int64_t req_h) { ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h; return r ? r->fd : -1; }
 const char* arca_web_req_peer_ip(int64_t req_h) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
     if (!r) return "local";

@@ -2,6 +2,7 @@
 
 extern fn arca_web_bind(port: i32) -> i64
 extern fn arca_web_next_request(srv_h: i64) -> i64
+extern fn arca_web_next_request_timeout(srv_h: i64, timeout_ms: i32) -> i64
 
 import { Request } from "./request"
 
@@ -20,6 +21,10 @@ extend Server {
 
     export fn next_request(self) -> Request {
         Request { handle: arca_web_next_request(self.handle) }
+    }
+
+    export fn next_request_timeout(self, timeout_ms: i32) -> Request {
+        Request { handle: arca_web_next_request_timeout(self.handle, timeout_ms) }
     }
 }
 

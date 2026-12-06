@@ -112,6 +112,11 @@ extend App {
         arca_web_serve_multicore(self.server.handle, self.router.handle, dispatch_tls_handler, 0)
     }
 
+    export fn next_timeout(self, timeout_ms: i32) -> Context {
+        let req = self.server.next_request_timeout(timeout_ms)
+        Context.from_logged(req, self.log)
+    }
+
     export fn scope(self, prefix: string) -> RouteGroup {
         self.router.scope(prefix)
     }

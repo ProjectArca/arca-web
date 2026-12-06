@@ -42,6 +42,10 @@ extend Context {
         Context { req: req, start_ms: log.start() }
     }
 
+    export fn is_valid(self) -> bool {
+        self.req.is_valid()
+    }
+
     export fn method(self) -> string {
         self.req.method()
     }

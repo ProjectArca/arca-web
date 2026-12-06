@@ -65,6 +65,7 @@ extern void arca_request_arena_reset(void);
 int64_t arca_web_now_ms(void);
 int64_t arca_web_bind(int32_t port);
 int64_t arca_web_next_request(int64_t srv_h);
+int64_t arca_web_next_request_timeout(int64_t srv_h, int32_t timeout_ms);
 int32_t arca_web_read_request_tls(int fd, ArcaWebRequest* out_req);
 int32_t arca_web_server_sfd(int64_t srv_h);
 int32_t arca_web_server_kq(int64_t srv_h);
