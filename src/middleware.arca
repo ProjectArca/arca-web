@@ -1,0 +1,20 @@
+// arca-web: Middleware (CORS, Logger, Auth, Recovery)
+
+struct MiddlewareConfig {
+    cors_origin: string
+    log_requests: bool
+    require_auth: bool
+}
+
+extend MiddlewareConfig {
+    fn default() -> MiddlewareConfig {
+        MiddlewareConfig { cors_origin: "*", log_requests: true, require_auth: false }
+    }
+
+    fn check_bearer(self, header: string) -> bool ! string {
+        if self.require_auth && header == "" {
+            return "unauthorized: missing Authorization header";
+        }
+        return true;
+    }
+}

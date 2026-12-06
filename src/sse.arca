@@ -1,0 +1,24 @@
+// arca-web: Server-Sent Events (SSE) & Upstream Streaming
+
+extern fn arca_http_sse_begin(fd: i32) -> i32
+extern fn arca_http_sse_send(fd: i32, event: string, data: string) -> i32
+extern fn arca_web_client_stream_forward(client_fd: i32, url: string, method: string, body: string) -> i32
+
+struct SseWriter {
+    fd: i32
+}
+
+extend SseWriter {
+    fn open(fd: i32) -> SseWriter {
+        arca_http_sse_begin(fd);
+        SseWriter { fd: fd }
+    }
+
+    fn send(self, event: string, data: string) -> i32 {
+        arca_http_sse_send(self.fd, event, data)
+    }
+
+    fn proxy_stream(self, url: string, method: string, body: string) -> i32 {
+        arca_web_client_stream_forward(self.fd, url, method, body)
+    }
+}

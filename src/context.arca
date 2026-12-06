@@ -1,0 +1,38 @@
+// arca-web: Request/Response Context & Per-Request Arena
+
+extern fn arca_request_arena() -> i64
+extern fn arca_request_arena_reset()
+extern fn arca_web_query_get(url: string, key: string) -> string
+
+struct Context {
+    method: string
+    path: string
+    url: string
+    body: string
+}
+
+extend Context {
+    fn query(self, key: string) -> string {
+        arca_web_query_get(self.url, key)
+    }
+
+    fn arena(self) -> i64 {
+        arca_request_arena()
+    }
+}
+
+struct Response {
+    status: i32
+    content_type: string
+    body: string
+}
+
+extend Response {
+    fn json(status: i32, body: string) -> Response {
+        Response { status: status, content_type: "application/json", body: body }
+    }
+
+    fn text(status: i32, body: string) -> Response {
+        Response { status: status, content_type: "text/plain; charset=utf-8", body: body }
+    }
+}

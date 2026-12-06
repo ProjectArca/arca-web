@@ -7,6 +7,6 @@ edition = "2026"
 [dependencies]
 
 [c_sources]
-files = ["c_src/arca_web_rt.c"]
-include_dirs = ["c_src"]
+files = ["csrc/http_parser.c", "csrc/http_server.c", "csrc/http_client.c"]
+include_dirs = ["csrc"]
 flags = ["-O3", "-fno-strict-aliasing", "-fwrapv"]

@@ -1,0 +1,17 @@
+// arca-web: Segment / Radix Router
+
+extern fn arca_web_register_route(method: string, pattern: string, cb: i64) -> i32
+
+struct Router {
+    prefix: string
+}
+
+extend Router {
+    fn new(prefix: string) -> Router {
+        Router { prefix: prefix }
+    }
+
+    fn route(self, method: string, path: string, cb_ptr: i64) -> i32 {
+        arca_web_register_route(method, self.prefix + path, cb_ptr)
+    }
+}

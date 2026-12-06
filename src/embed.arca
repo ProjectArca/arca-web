@@ -1,0 +1,17 @@
+// arca-web: Static Asset Serving & MIME Type Detection
+
+extern fn arca_web_mime_type(path: string) -> string
+
+struct StaticEmbed {
+    root_dir: string
+}
+
+extend StaticEmbed {
+    fn new(root_dir: string) -> StaticEmbed {
+        StaticEmbed { root_dir: root_dir }
+    }
+
+    fn mime(self, path: string) -> string {
+        arca_web_mime_type(path)
+    }
+}
