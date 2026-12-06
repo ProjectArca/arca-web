@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 #define ARCA_WEB_MAX_BODY (64u * 1024u * 1024u)
-#define ARCA_WEB_MAX_HEAD (64u * 1024u)
+#define ARCA_WEB_MAX_HEAD (16u * 1024u)
 #define ARCA_WEB_RECV_TIMEOUT_MS 15000
 #define ARCA_WEB_SEND_TIMEOUT_MS 30000
 

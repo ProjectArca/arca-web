@@ -8,11 +8,54 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netdb.h>
+#include <arpa/inet.h>
 #include "http_server.h"
 
+static int str_has_crlf(const char* s) {
+    if (!s) return 0;
+    for (; *s; s++) {
+        if (*s == '\r' || *s == '\n') return 1;
+    }
+    return 0;
+}
+
+static int headers_block_safe(const char* h) {
+    if (!h || !*h) return 1;
+    if (strstr(h, "\r\n\r\n") != NULL || strstr(h, "\n\n") != NULL) return 0;
+    for (const char* p = h; *p; p++) {
+        if (*p == '\n' && (p == h || p[-1] != '\r')) return 0;
+        if (*p == '\r' && p[1] != '\n') return 0;
+    }
+    return 1;
+}
+
+static int addr_is_ssrf_blocked(const struct sockaddr* sa) {
+    if (!sa) return 1;
+    if (sa->sa_family == AF_INET) {
+        uint32_t ip = ntohl(((const struct sockaddr_in*)sa)->sin_addr.s_addr);
+        /* Always block link-local / cloud metadata 169.254.0.0/16 & 0.0.0.0/8 */
+        if ((ip & 0xFFFF0000u) == 0xA9FE0000u || (ip & 0xFF000000u) == 0x00000000u) return 1;
+        const char* block_priv = getenv("ARCA_HTTP_BLOCK_PRIVATE");
+        if (block_priv && strcmp(block_priv, "1") == 0) {
+            if ((ip & 0xFF000000u) == 0x7F000000u /* 127/8 */
+                || (ip & 0xFF000000u) == 0x0A000000u /* 10/8 */
+                || (ip & 0xFFF00000u) == 0xAC100000u /* 172.16/12 */
+                || (ip & 0xFFFF0000u) == 0xC0A80000u) { /* 192.168/16 */
+                return 1;
+            }
+        }
+    } else if (sa->sa_family == AF_INET6) {
+        const struct sockaddr_in6* s6 = (const struct sockaddr_in6*)sa;
+        const uint8_t* b = s6->sin6_addr.s6_addr;
+        if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 1; /* fe80::/10 link-local */
+    }
+    return 0;
+}
+
 static int parse_url_parts(const char* url, char* host, size_t hcap, char* port, size_t pcap, char* path, size_t pathcap) {
-    if (!url) return -1;
-    const char* p = strncmp(url, "http://", 7) == 0 ? (url + 7) : url;
+    if (!url || strncmp(url, "http://", 7) != 0) return -1;
+    const char* p = url + 7;
+    if (str_has_crlf(p)) return -1;
     const char* slash = strchr(p, '/');
     const char* colon = strchr(p, ':');
     size_t hlen = 0;
@@ -36,6 +79,7 @@ static int parse_url_parts(const char* url, char* host, size_t hcap, char* port,
 
 int32_t arca_web_client_stream_forward(int32_t client_fd, const char* url, const char* method, const char* body) {
     char host[256], port[16], path[1024];
+    if (str_has_crlf(method)) return -1;
     if (parse_url_parts(url, host, sizeof(host), port, sizeof(port), path, sizeof(path)) != 0) return -1;
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_UNSPEC;
@@ -43,6 +87,7 @@ int32_t arca_web_client_stream_forward(int32_t client_fd, const char* url, const
     if (getaddrinfo(host, port, &hints, &res) != 0) return -1;
     int ufd = -1;
     for (struct addrinfo* rp = res; rp; rp = rp->ai_next) {
+        if (addr_is_ssrf_blocked(rp->ai_addr)) continue;
         ufd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
         if (ufd >= 0 && connect(ufd, rp->ai_addr, rp->ai_addrlen) == 0) break;
         if (ufd >= 0) close(ufd);
@@ -154,17 +199,18 @@ static const ArcaTlsApi* load_tls_api(void) {
 }
 
 static int parse_http_url(const char* url, char* scheme, char* host, int* port, char* path) {
+    if (!url || str_has_crlf(url)) return 0;
     snprintf(scheme, 16, "http");
     *port = 80;
     snprintf(path, 512, "/");
     const char* p = strstr(url, "://");
-    if (p) {
-        size_t slen = (size_t)(p - url);
-        if (slen >= 16) slen = 15;
-        memcpy(scheme, url, slen);
-        scheme[slen] = '\0';
-        p += 3;
-    } else p = url;
+    if (!p) return 0;
+    size_t slen = (size_t)(p - url);
+    if (slen >= 16) return 0;
+    memcpy(scheme, url, slen);
+    scheme[slen] = '\0';
+    if (strcmp(scheme, "http") != 0 && strcmp(scheme, "https") != 0) return 0;
+    p += 3;
     if (strcmp(scheme, "https") == 0) *port = 443;
 
     const char* slash = strchr(p, '/');
@@ -190,7 +236,8 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
 
     char scheme[16], host[256], path[512];
     int port = 80;
-    if (!url || !parse_http_url(url, scheme, host, &port, path)) return "";
+    if (!url || str_has_crlf(method) || !headers_block_safe(headers) || !parse_http_url(url, scheme, host, &port, path)) return "";
+    if (port <= 0 || port > 65535) return "";
 
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
@@ -201,6 +248,7 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
 
     int fd = -1;
     for (struct addrinfo* rp = res; rp != NULL; rp = rp->ai_next) {
+        if (addr_is_ssrf_blocked(rp->ai_addr)) continue;
         fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
         if (fd < 0) continue;
         struct timeval tv = { 15, 0 };

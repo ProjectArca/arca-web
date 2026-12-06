@@ -162,8 +162,9 @@ int32_t arca_web_read_request_tls(int fd, ArcaWebRequest* out_req) {
 
     while (!hdr_end) {
         if (total + 1 >= cap) {
-            if (cap > ARCA_WEB_MAX_HEAD) { web_send_short(fd, "431 Request Header Fields Too Large"); goto failed; }
+            if (cap >= ARCA_WEB_MAX_HEAD) { web_send_short(fd, "431 Request Header Fields Too Large"); goto failed; }
             size_t next_cap = cap * 2;
+            if (next_cap > ARCA_WEB_MAX_HEAD) next_cap = ARCA_WEB_MAX_HEAD;
             uint8_t* grown = on_heap ? (uint8_t*)realloc(raw, next_cap) : (uint8_t*)malloc(next_cap);
             if (!grown) goto failed;
             if (!on_heap && total > 0) memcpy(grown, raw, total);
@@ -173,6 +174,10 @@ int32_t arca_web_read_request_tls(int fd, ArcaWebRequest* out_req) {
         }
         ssize_t n = recv(fd, raw + total, cap - 1 - total, 0);
         if (n > 0) {
+            if (memchr(raw + total, '\0', (size_t)n) != NULL) {
+                web_send_short(fd, "400 Bad Request");
+                goto failed;
+            }
             total += (size_t)n;
             raw[total] = '\0';
             hdr_end = strstr((char*)raw, "\r\n\r\n");
@@ -187,11 +192,21 @@ int32_t arca_web_read_request_tls(int fd, ArcaWebRequest* out_req) {
     }
 
     size_t hdr_len = (size_t)(hdr_end - (char*)raw) + 4;
+    if (hdr_len > ARCA_WEB_MAX_HEAD) {
+        web_send_short(fd, "431 Request Header Fields Too Large");
+        goto failed;
+    }
     *hdr_end = '\0';
+    for (const char* s = (const char*)raw; *s; s++) {
+        if (*s == '\n' && (s == (const char*)raw || s[-1] != '\r')) {
+            web_send_short(fd, "400 Bad Request");
+            goto failed;
+        }
+    }
     char cl_str[32] = {0}, te[32] = {0};
     web_extract_hdr((char*)raw, "Content-Length", cl_str, sizeof(cl_str));
     web_extract_hdr((char*)raw, "Transfer-Encoding", te, sizeof(te));
-    if (te[0] || web_count_hdr((char*)raw, "Content-Length") > 1) {
+    if (te[0] || web_count_hdr((char*)raw, "Content-Length") > 1 || web_count_hdr((char*)raw, "Host") > 1) {
         web_send_short(fd, "400 Bad Request");
         goto failed;
     }

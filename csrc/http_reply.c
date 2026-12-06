@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <time.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include "http_server.h"
 
 static int64_t web_now_ms(void) {
@@ -101,10 +102,19 @@ static void web_finish(ArcaWebRequest* r, int32_t status) {
     }
 }
 
+static int has_crlf(const char* s) {
+    if (!s) return 0;
+    for (; *s; s++) {
+        if (*s == '\r' || *s == '\n') return 1;
+    }
+    return 0;
+}
+
 int32_t arca_web_reply_bytes(int64_t req_h, int32_t status, const char* content_type,
                              const char* extra_headers, const uint8_t* data, size_t len) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
     if (!r || r->fd < 0) return -1;
+    if (content_type && has_crlf(content_type)) content_type = "application/octet-stream";
     char combined[4096];
     combined[0] = '\0';
     if (r->extra_headers[0] && extra_headers && extra_headers[0]) {
@@ -158,7 +168,9 @@ int32_t arca_web_reply(int64_t req_h, int32_t status, const char* content_type, 
 int32_t arca_web_reply_file(int64_t req_h, int32_t status, const char* content_type,
                             const char* extra_headers, const char* file_path) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    if (!r || !file_path) return -1;
+    if (!r || !file_path || strstr(file_path, "..") != NULL) return -1;
+    struct stat st;
+    if (lstat(file_path, &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) return -1;
     FILE* f = fopen(file_path, "rb");
     if (!f) return -1;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
