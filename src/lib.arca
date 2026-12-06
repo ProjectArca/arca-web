@@ -1,5 +1,5 @@
-// arca-web: High-performance Web API & Full-Stack Framework (0.2026.12)
-// Zero-GC Per-Request Arena + Radix-Tree Router + SSE + Vite embed_dir + api.d.ts
+// arca-web: Production Web API & Full-Stack Framework (0.2026.12)
+// Radix-tree Router + Middleware + SSE/Chunked Streaming + Vite embed_dir + api.d.ts
 
 extern fn arca_std_http_serve(port: i32) -> i32
 extern fn arca_http_sse_begin(fd: i32) -> i32
@@ -7,75 +7,172 @@ extern fn arca_http_sse_send(fd: i32, event: string, data: string) -> i32
 extern fn arca_http_stream_forward(client_fd: i32, url: string, method: string, body: string) -> i32
 extern fn arca_request_arena() -> i64
 extern fn arca_request_arena_reset()
+extern fn arca_web_radix_insert(method: string, path: string, handler_id: i32) -> i32
+extern fn arca_web_radix_lookup(method: string, path: string) -> i32
+extern fn arca_web_query_get(url: string, key: string) -> string
+extern fn arca_web_rate_limit_allow(client_key: string, capacity: i32, refill_per_sec: i32) -> i32
+extern fn arca_web_mime_type(path: string) -> string
 
 interface Handler {
-    fn handle(self, method: string, path: string) -> WebResponse
+    fn handle(self, req: WebRequest) -> WebResponse
 }
 
 struct WebRequest {
     method: string
     path: string
+    url: string
     body: string
     auth_header: string
+    client_ip: string
+}
+
+extend WebRequest {
+    fn query(self, key: string) -> string {
+        arca_web_query_get(self.url, key)
+    }
+
+    fn bearer_token(self) -> string {
+        self.auth_header
+    }
 }
 
 struct WebResponse {
     status: i32
     content_type: string
     body: string
+    cors_origin: string
 }
 
 extend WebResponse {
     fn ok(body: string) -> WebResponse {
-        WebResponse { status: 200, content_type: "text/plain", body: body }
+        WebResponse { status: 200, content_type: "text/plain; charset=utf-8", body: body, cors_origin: "*" }
+    }
+
+    fn html(body: string) -> WebResponse {
+        WebResponse { status: 200, content_type: "text/html; charset=utf-8", body: body, cors_origin: "*" }
     }
 
     fn json(body: string) -> WebResponse {
-        WebResponse { status: 200, content_type: "application/json", body: body }
+        WebResponse { status: 200, content_type: "application/json", body: body, cors_origin: "*" }
+    }
+
+    fn created(body: string) -> WebResponse {
+        WebResponse { status: 201, content_type: "application/json", body: body, cors_origin: "*" }
+    }
+
+    fn bad_request(msg: string) -> WebResponse {
+        WebResponse { status: 400, content_type: "application/json", body: "{\"error\":\"" + msg + "\"}", cors_origin: "*" }
     }
 
     fn unauthorized() -> WebResponse {
-        WebResponse { status: 401, content_type: "application/json", body: "{\"error\":\"Unauthorized\"}" }
+        WebResponse { status: 401, content_type: "application/json", body: "{\"error\":\"Unauthorized\"}", cors_origin: "*" }
+    }
+
+    fn too_many_requests() -> WebResponse {
+        WebResponse { status: 429, content_type: "application/json", body: "{\"error\":\"Rate limit exceeded\"}", cors_origin: "*" }
     }
 
     fn not_found() -> WebResponse {
-        WebResponse { status: 404, content_type: "application/json", body: "{\"error\":\"Not Found\"}" }
+        WebResponse { status: 404, content_type: "application/json", body: "{\"error\":\"Not Found\"}", cors_origin: "*" }
     }
 }
 
-struct RouteNode {
-    segment: string
-    handler_name: string
+struct CorsConfig {
+    allow_origin: string
+    allow_methods: string
+    allow_headers: string
+}
+
+extend CorsConfig {
+    fn permissive() -> CorsConfig {
+        CorsConfig {
+            allow_origin: "*",
+            allow_methods: "GET, POST, PUT, DELETE, PATCH, OPTIONS",
+            allow_headers: "Content-Type, Authorization"
+        }
+    }
+}
+
+struct RateLimiter {
+    capacity: i32
+    refill_per_sec: i32
+}
+
+extend RateLimiter {
+    fn new(capacity: i32, refill_per_sec: i32) -> RateLimiter {
+        RateLimiter { capacity: capacity, refill_per_sec: refill_per_sec }
+    }
+
+    fn allow(self, client_key: string) -> bool {
+        arca_web_rate_limit_allow(client_key, self.capacity, self.refill_per_sec) == 1
+    }
+}
+
+struct RadixRouter {
+    prefix: string
+    next_id: i32
+}
+
+extend RadixRouter {
+    fn new(prefix: string) -> RadixRouter {
+        RadixRouter { prefix: prefix, next_id: 1 }
+    }
+
+    fn get(self, path: string, handler_id: i32) -> i32 {
+        arca_web_radix_insert("GET", self.prefix + path, handler_id)
+    }
+
+    fn post(self, path: string, handler_id: i32) -> i32 {
+        arca_web_radix_insert("POST", self.prefix + path, handler_id)
+    }
+
+    fn put(self, path: string, handler_id: i32) -> i32 {
+        arca_web_radix_insert("PUT", self.prefix + path, handler_id)
+    }
+
+    fn delete(self, path: string, handler_id: i32) -> i32 {
+        arca_web_radix_insert("DELETE", self.prefix + path, handler_id)
+    }
+
+    fn match_route(self, method: string, path: string) -> i32 {
+        arca_web_radix_lookup(method, path)
+    }
+}
+
+struct SseStream {
+    fd: i32
+}
+
+extend SseStream {
+    fn begin(fd: i32) -> SseStream {
+        arca_http_sse_begin(fd);
+        SseStream { fd: fd }
+    }
+
+    fn send(self, event: string, data: string) -> i32 {
+        arca_http_sse_send(self.fd, event, data)
+    }
+
+    fn forward_upstream(self, url: string, method: string, body: string) -> i32 {
+        arca_http_stream_forward(self.fd, url, method, body)
+    }
 }
 
 struct WebApp {
     prefix: string
-    cors_origin: string
-    rate_limit_rpm: i32
-    route_count: i32
+    cors: CorsConfig
+    limiter: RateLimiter
+    enable_logger: bool
 }
 
 extend WebApp {
     fn new(prefix: string) -> WebApp {
         WebApp {
             prefix: prefix,
-            cors_origin: "*",
-            rate_limit_rpm: 1200,
-            route_count: 0
+            cors: CorsConfig { allow_origin: "*", allow_methods: "GET,POST,PUT,DELETE,OPTIONS", allow_headers: "Content-Type,Authorization" },
+            limiter: RateLimiter { capacity: 100, refill_per_sec: 20 },
+            enable_logger: true
         }
-    }
-
-    fn with_cors(self, origin: string) -> WebApp {
-        WebApp {
-            prefix: self.prefix,
-            cors_origin: origin,
-            rate_limit_rpm: self.rate_limit_rpm,
-            route_count: self.route_count
-        }
-    }
-
-    fn register(self, method: string, path: string) -> string {
-        self.prefix + path
     }
 
     fn check_auth(self, token: string) -> bool ! string {
@@ -85,8 +182,8 @@ extend WebApp {
         return true;
     }
 
-    fn sse_stream_chunk(self, fd: i32, event: string, data: string) -> i32 {
-        arca_http_sse_send(fd, event, data)
+    fn mime_for(self, path: string) -> string {
+        arca_web_mime_type(path)
     }
 
     fn generate_ts_types(self, struct_name: string, fields_ts: string) -> string {
