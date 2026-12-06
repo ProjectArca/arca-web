@@ -1,11 +1,18 @@
 // arca-web: High-Level Web Framework Entrypoint (0.2026.12)
 
 extern fn arca_web_listen(host: string, port: i32) -> i32
+extern fn arca_web_serve_multicore(srv_h: i64, tree_h: i64, cb: fn(i64, fn(Context) -> i32) -> i32, workers: i32) -> i32
 
 import { Context } from "./context"
 import { Logger, logger } from "./middleware"
+import { Request } from "./request"
 import { RouteGroup, Router } from "./router"
 import { Server } from "./server"
+
+fn dispatch_tls_handler(req_h: i64, handler: fn(Context) -> i32) -> i32 {
+    let ctx = Context.from(Request { handle: req_h })
+    handler(ctx)
+}
 
 export struct App {
     server: Server
@@ -102,11 +109,7 @@ extend App {
     }
 
     export fn serve(self) -> i32 {
-        loop {
-            let ctx = self.next()
-            self.dispatch_fn(ctx)
-        }
-        0
+        arca_web_serve_multicore(self.server.handle, self.router.handle, dispatch_tls_handler, 0)
     }
 
     export fn scope(self, prefix: string) -> RouteGroup {

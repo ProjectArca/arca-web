@@ -37,7 +37,10 @@ typedef struct {
     const char* body;
     size_t body_len;
     bool keep_alive;
+    bool raw_heap;
 } ArcaWebRequest;
+
+typedef int32_t (*ArcaWebDispatchFn)(int64_t req_h, void* handler);
 
 typedef const char* (*ArcaWebRouteCallback)(const char* method, const char* path,
                                              const char* body, int32_t* out_status);
@@ -62,6 +65,11 @@ extern void arca_request_arena_reset(void);
 int64_t arca_web_now_ms(void);
 int64_t arca_web_bind(int32_t port);
 int64_t arca_web_next_request(int64_t srv_h);
+int32_t arca_web_read_request_tls(int fd, ArcaWebRequest* out_req);
+int32_t arca_web_server_sfd(int64_t srv_h);
+int32_t arca_web_server_kq(int64_t srv_h);
+int32_t arca_web_server_port(int64_t srv_h);
+int32_t arca_web_serve_multicore(int64_t srv_h, int64_t tree_h, ArcaWebDispatchFn cb, int32_t num_workers);
 const char* arca_web_req_method(int64_t req_h);
 const char* arca_web_req_path(int64_t req_h);
 const char* arca_web_req_query(int64_t req_h, const char* key);

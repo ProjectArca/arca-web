@@ -7,6 +7,6 @@ edition = "2026"
 [dependencies]
 
 [c_sources]
-files = ["csrc/http_parser.c", "csrc/http_server.c", "csrc/http_reply.c", "csrc/http_router.c", "csrc/http_client.c", "csrc/radix_router.c", "csrc/middleware.c"]
-include_dirs = ["csrc", "/opt/homebrew/opt/openssl@3/include"]
-flags = ["-O3", "-fno-strict-aliasing", "-fwrapv", "-L/opt/homebrew/opt/openssl@3/lib", "-lssl", "-lcrypto"]
+files = ["csrc/http_parser.c", "csrc/http_server.c", "csrc/http_multicore.c", "csrc/http_reply.c", "csrc/http_router.c", "csrc/http_client.c", "csrc/radix_router.c", "csrc/middleware.c"]
+include_dirs = ["csrc"]
+flags = ["-O3", "-fno-strict-aliasing", "-fwrapv"]

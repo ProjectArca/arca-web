@@ -45,13 +45,15 @@ const char* arca_web_mime_type(const char* path) {
 typedef struct {
     int sfd;
     int kq;
+    int32_t port;
     struct kevent events[256];
     int nev;
     int idx;
 } ArcaWebServer;
 
-/* The request being served. Its buffer lives until the next request is read. */
-static ArcaWebRequest g_cur_req;
+/* The request being served per thread. Its buffer lives until the next request is read. */
+static _Thread_local ArcaWebRequest g_cur_req;
+static _Thread_local uint8_t g_tls_read_buf[8192];
 
 int64_t arca_web_bind(int32_t port) {
     signal(SIGPIPE, SIG_IGN);
@@ -59,6 +61,9 @@ int64_t arca_web_bind(int32_t port) {
     if (sfd < 0) return 0;
     int opt = 1;
     setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#ifdef SO_REUSEPORT
+    setsockopt(sfd, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+#endif
     setsockopt(sfd, IPPROTO_TCP, TCP_NODELAY, &opt, sizeof(opt));
     fcntl(sfd, F_SETFL, fcntl(sfd, F_GETFL, 0) | O_NONBLOCK);
 
@@ -73,12 +78,26 @@ int64_t arca_web_bind(int32_t port) {
     ArcaWebServer* srv = (ArcaWebServer*)calloc(1, sizeof(ArcaWebServer));
     if (!srv) { close(sfd); return 0; }
     srv->sfd = sfd;
+    srv->port = port;
     srv->kq = kqueue();
     if (srv->kq < 0) { free(srv); close(sfd); return 0; }
     struct kevent ev;
     EV_SET(&ev, sfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
     kevent(srv->kq, &ev, 1, NULL, 0, NULL);
     return (int64_t)(intptr_t)srv;
+}
+
+int32_t arca_web_server_sfd(int64_t srv_h) {
+    ArcaWebServer* srv = (ArcaWebServer*)(intptr_t)srv_h;
+    return srv ? srv->sfd : -1;
+}
+int32_t arca_web_server_kq(int64_t srv_h) {
+    ArcaWebServer* srv = (ArcaWebServer*)(intptr_t)srv_h;
+    return srv ? srv->kq : -1;
+}
+int32_t arca_web_server_port(int64_t srv_h) {
+    ArcaWebServer* srv = (ArcaWebServer*)(intptr_t)srv_h;
+    return srv ? srv->port : 0;
 }
 
 static void web_extract_hdr(const char* hdrs, const char* name, char* out, size_t out_sz) {
@@ -134,32 +153,36 @@ static void web_send_short(int fd, const char* status_line) {
  * went away or stalled, or the request was refused with an error reply. In
  * every -1 case the connection has been closed.
  */
-static int web_read_request(int fd) {
-    size_t cap = 8192, total = 0;
-    uint8_t* raw = (uint8_t*)malloc(cap);
-    if (!raw) { close(fd); return -1; }
+int32_t arca_web_read_request_tls(int fd, ArcaWebRequest* out_req) {
+    size_t cap = sizeof(g_tls_read_buf), total = 0;
+    uint8_t* raw = g_tls_read_buf;
+    bool on_heap = false;
     char* hdr_end = NULL;
-    int64_t deadline = arca_web_now_ms() + ARCA_WEB_RECV_TIMEOUT_MS;
+    int64_t deadline = 0;
 
     while (!hdr_end) {
-        if (total + 4096 >= cap) {
+        if (total + 1 >= cap) {
             if (cap > ARCA_WEB_MAX_HEAD) { web_send_short(fd, "431 Request Header Fields Too Large"); goto failed; }
-            cap *= 2;
-            uint8_t* grown = (uint8_t*)realloc(raw, cap);
+            size_t next_cap = cap * 2;
+            uint8_t* grown = on_heap ? (uint8_t*)realloc(raw, next_cap) : (uint8_t*)malloc(next_cap);
             if (!grown) goto failed;
+            if (!on_heap && total > 0) memcpy(grown, raw, total);
             raw = grown;
+            cap = next_cap;
+            on_heap = true;
         }
-        ssize_t n = recv(fd, raw + total, 4096, 0);
+        ssize_t n = recv(fd, raw + total, cap - 1 - total, 0);
         if (n > 0) {
             total += (size_t)n;
             raw[total] = '\0';
             hdr_end = strstr((char*)raw, "\r\n\r\n");
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (total == 0) { free(raw); return 0; } /* nothing arrived yet */
+            if (total == 0) { if (on_heap) free(raw); return 0; }
+            if (!deadline) deadline = arca_web_now_ms() + ARCA_WEB_RECV_TIMEOUT_MS;
             if (arca_web_now_ms() > deadline) goto failed;
-            usleep(200);
+            usleep(50);
         } else {
-            goto failed; /* peer closed, or an error */
+            goto failed;
         }
     }
 
@@ -168,8 +191,6 @@ static int web_read_request(int fd) {
     char cl_str[32] = {0}, te[32] = {0};
     web_extract_hdr((char*)raw, "Content-Length", cl_str, sizeof(cl_str));
     web_extract_hdr((char*)raw, "Transfer-Encoding", te, sizeof(te));
-    /* Chunked bodies and repeated lengths are not guessed at: both would let
-     * what follows be read as a different request than the client meant. */
     if (te[0] || web_count_hdr((char*)raw, "Content-Length") > 1) {
         web_send_short(fd, "400 Bad Request");
         goto failed;
@@ -189,61 +210,86 @@ static int web_read_request(int fd) {
         content_len = (size_t)value;
     }
     if (hdr_len + content_len + 1 > cap) {
-        cap = hdr_len + content_len + 1;
-        uint8_t* grown = (uint8_t*)realloc(raw, cap);
+        size_t next_cap = hdr_len + content_len + 1;
+        uint8_t* grown = on_heap ? (uint8_t*)realloc(raw, next_cap) : (uint8_t*)malloc(next_cap);
         if (!grown) goto failed;
+        if (!on_heap && total > 0) memcpy(grown, raw, total);
         raw = grown;
+        cap = next_cap;
+        on_heap = true;
     }
     while (total - hdr_len < content_len) {
         ssize_t n = recv(fd, raw + total, content_len - (total - hdr_len), 0);
         if (n > 0) {
             total += (size_t)n;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!deadline) deadline = arca_web_now_ms() + ARCA_WEB_RECV_TIMEOUT_MS;
             if (arca_web_now_ms() > deadline) goto failed;
-            usleep(200);
+            usleep(50);
         } else {
             goto failed;
         }
     }
     raw[total] = '\0';
 
-    char method[16] = {0}, url[4096] = "/";
-    if (sscanf((char*)raw, "%15s %4095s", method, url) != 2 || url[0] != '/') {
-        web_send_short(fd, "400 Bad Request");
-        goto failed;
+    const char* line_end = strstr((char*)raw, "\r\n");
+    size_t line_len = line_end ? (size_t)(line_end - (char*)raw) : hdr_len;
+    const char* sp1 = (const char*)memchr(raw, ' ', line_len);
+    if (!sp1 || sp1 == (const char*)raw) { web_send_short(fd, "400 Bad Request"); goto failed; }
+    size_t mlen = (size_t)(sp1 - (const char*)raw);
+    if (mlen >= sizeof(out_req->method)) mlen = sizeof(out_req->method) - 1;
+    const char* uri = sp1 + 1;
+    size_t rem_len = (size_t)(((const char*)raw + line_len) - uri);
+    const char* sp2 = (const char*)memchr(uri, ' ', rem_len);
+    size_t ulen = sp2 ? (size_t)(sp2 - uri) : rem_len;
+    if (ulen == 0 || uri[0] != '/') { web_send_short(fd, "400 Bad Request"); goto failed; }
+
+    if (out_req->raw_heap && out_req->raw) free(out_req->raw);
+    out_req->fd = fd;
+    out_req->raw = raw;
+    out_req->raw_heap = on_heap;
+    out_req->handled = 0;
+    out_req->last_status = 0;
+    out_req->extra_headers[0] = '\0';
+    out_req->peer_ip[0] = '\0';
+    memcpy(out_req->method, raw, mlen);
+    out_req->method[mlen] = '\0';
+
+    const char* qm = (const char*)memchr(uri, '?', ulen);
+    if (qm) {
+        size_t plen = (size_t)(qm - uri);
+        if (plen >= sizeof(out_req->path)) plen = sizeof(out_req->path) - 1;
+        memcpy(out_req->path, uri, plen);
+        out_req->path[plen] = '\0';
+        size_t qlen = ulen - (size_t)(qm - uri) - 1;
+        if (qlen >= sizeof(out_req->query)) qlen = sizeof(out_req->query) - 1;
+        memcpy(out_req->query, qm + 1, qlen);
+        out_req->query[qlen] = '\0';
+    } else {
+        size_t plen = ulen < sizeof(out_req->path) ? ulen : sizeof(out_req->path) - 1;
+        memcpy(out_req->path, uri, plen);
+        out_req->path[plen] = '\0';
+        out_req->query[0] = '\0';
     }
 
-    if (g_cur_req.raw) free(g_cur_req.raw);
-    memset(&g_cur_req, 0, sizeof(g_cur_req));
-    g_cur_req.fd = fd;
-    g_cur_req.raw = raw;
-    struct sockaddr_in peer;
-    socklen_t plen = sizeof(peer);
-    if (getpeername(fd, (struct sockaddr*)&peer, &plen) == 0) {
-        inet_ntop(AF_INET, &peer.sin_addr, g_cur_req.peer_ip, sizeof(g_cur_req.peer_ip));
+    if (line_end) {
+        size_t hbytes = (size_t)(hdr_end - (line_end + 2));
+        if (hbytes >= sizeof(out_req->headers)) hbytes = sizeof(out_req->headers) - 1;
+        memcpy(out_req->headers, line_end + 2, hbytes);
+        out_req->headers[hbytes] = '\0';
     } else {
-        snprintf(g_cur_req.peer_ip, sizeof(g_cur_req.peer_ip), "local");
+        out_req->headers[0] = '\0';
     }
-    snprintf(g_cur_req.method, sizeof(g_cur_req.method), "%s", method);
-    char* qm = strchr(url, '?');
-    if (qm) {
-        *qm = '\0';
-        snprintf(g_cur_req.query, sizeof(g_cur_req.query), "%s", qm + 1);
-    }
-    snprintf(g_cur_req.path, sizeof(g_cur_req.path), "%s", url);
-    const char* line_end = strstr((char*)raw, "\r\n");
-    if (line_end) snprintf(g_cur_req.headers, sizeof(g_cur_req.headers), "%s", line_end + 2);
-    g_cur_req.body = (const char*)raw + hdr_len;
-    g_cur_req.body_len = content_len;
-    /* HTTP/1.0 keeps a connection open only when asked to. */
-    bool http10 = strstr((char*)raw, " HTTP/1.0") != NULL;
-    bool asks_close = strcasestr(g_cur_req.headers, "Connection: close") != NULL;
-    bool asks_keep = strcasestr(g_cur_req.headers, "Connection: keep-alive") != NULL;
-    g_cur_req.keep_alive = !asks_close && (!http10 || asks_keep);
+    out_req->body = (const char*)raw + hdr_len;
+    out_req->body_len = content_len;
+    bool http10 = sp2 && (size_t)(line_end ? line_end - sp2 : 0) >= 9 && memcmp(sp2 + 1, "HTTP/1.0", 8) == 0;
+    bool asks_close = strcasestr(out_req->headers, "Connection: close") != NULL;
+    bool asks_keep = strcasestr(out_req->headers, "Connection: keep-alive") != NULL;
+    out_req->keep_alive = !asks_close && (!http10 || asks_keep);
     return 1;
 
 failed:
-    free(raw);
+    if (on_heap) free(raw);
     close(fd);
     return -1;
 }
@@ -276,12 +322,11 @@ int64_t arca_web_next_request(int64_t srv_h) {
             continue;
         }
 
-        int got = web_read_request(fd);
+        int got = arca_web_read_request_tls(fd, &g_cur_req);
         if (got != 1) {
             if (got == 0 && (ev.flags & EV_EOF)) close(fd);
             continue;
         }
-        /* The peer closed its end after sending: answer, then close. */
         if (ev.flags & EV_EOF) g_cur_req.keep_alive = false;
         return (int64_t)(intptr_t)&g_cur_req;
     }
@@ -326,5 +371,15 @@ int32_t arca_web_req_fd(int64_t req_h) {
 }
 const char* arca_web_req_peer_ip(int64_t req_h) {
     ArcaWebRequest* r = (ArcaWebRequest*)(intptr_t)req_h;
-    return (r && r->peer_ip[0]) ? r->peer_ip : "local";
+    if (!r) return "local";
+    if (!r->peer_ip[0] && r->fd >= 0) {
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        if (getpeername(r->fd, (struct sockaddr*)&peer, &plen) == 0) {
+            inet_ntop(AF_INET, &peer.sin_addr, r->peer_ip, sizeof(r->peer_ip));
+        } else {
+            snprintf(r->peer_ip, sizeof(r->peer_ip), "local");
+        }
+    }
+    return r->peer_ip[0] ? r->peer_ip : "local";
 }

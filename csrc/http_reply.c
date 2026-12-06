@@ -114,10 +114,31 @@ int32_t arca_web_reply_bytes(int64_t req_h, int32_t status, const char* content_
     } else if (extra_headers && extra_headers[0]) {
         snprintf(combined, sizeof(combined), "%s", extra_headers);
     }
-    size_t hlen = 0;
-    uint8_t* head = web_format_head(&hlen, status, content_type, len, combined, r->keep_alive);
+
+    uint8_t fast_buf[4096];
+    const char* cors =
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Authorization, Content-Type, Accept, Range\r\n";
+    int hlen = snprintf((char*)fast_buf, sizeof(fast_buf),
+                        "HTTP/1.1 %d %s\r\n"
+                        "Content-Type: %s\r\n"
+                        "Content-Length: %zu\r\n"
+                        "%s%sConnection: %s\r\n\r\n",
+                        status, web_status_text(status),
+                        content_type ? content_type : "application/json", len, cors, combined,
+                        r->keep_alive ? "keep-alive" : "close");
+    if (hlen > 0 && (size_t)hlen < sizeof(fast_buf) && (size_t)hlen + len <= sizeof(fast_buf)) {
+        if (data && len > 0) memcpy(fast_buf + hlen, data, len);
+        web_send_all(r->fd, fast_buf, (size_t)hlen + len);
+        web_finish(r, status);
+        return 0;
+    }
+
+    size_t heap_hlen = 0;
+    uint8_t* head = web_format_head(&heap_hlen, status, content_type, len, combined, r->keep_alive);
     if (!head) return -1;
-    web_send_all(r->fd, head, hlen);
+    web_send_all(r->fd, head, heap_hlen);
     free(head);
     if (data && len > 0) web_send_all(r->fd, data, len);
     web_finish(r, status);

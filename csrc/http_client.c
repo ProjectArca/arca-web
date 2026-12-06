@@ -79,8 +79,79 @@ int32_t arca_web_client_stream_forward(int32_t client_fd, const char* url, const
     return 0;
 }
 
-#include <openssl/ssl.h>
-#include <openssl/err.h>
+#include <dlfcn.h>
+#include <pthread.h>
+
+#define ARCA_SSL_VERIFY_PEER 0x01
+#define ARCA_SSL_CTRL_SET_TLSEXT_HOSTNAME 55
+#define ARCA_TLSEXT_NAMETYPE_host_name 0
+
+typedef void ArcaSslCtx;
+typedef void ArcaSsl;
+
+typedef struct {
+    const void* (*tls_client_method)(void);
+    ArcaSslCtx* (*ctx_new)(const void*);
+    void (*ctx_set_verify)(ArcaSslCtx*, int, void*);
+    int (*ctx_set_default_verify_paths)(ArcaSslCtx*);
+    ArcaSsl* (*ssl_new)(ArcaSslCtx*);
+    long (*ssl_ctrl)(ArcaSsl*, int, long, void*);
+    int (*ssl_set1_host)(ArcaSsl*, const char*);
+    int (*ssl_set_fd)(ArcaSsl*, int);
+    int (*ssl_connect)(ArcaSsl*);
+    int (*ssl_write)(ArcaSsl*, const void*, int);
+    int (*ssl_read)(ArcaSsl*, void*, int);
+    int (*ssl_shutdown)(ArcaSsl*);
+    void (*ssl_free)(ArcaSsl*);
+    void (*ctx_free)(ArcaSslCtx*);
+    int ready;
+} ArcaTlsApi;
+
+static ArcaTlsApi g_tls = {0};
+static pthread_once_t g_tls_once = PTHREAD_ONCE_INIT;
+
+static void init_tls_api(void) {
+    const char* candidates[] = {
+        "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
+        "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
+        "libssl.3.dylib",
+        "libssl.so.3",
+        "libssl.so",
+        NULL
+    };
+    void* handle = NULL;
+    for (int i = 0; candidates[i]; i++) {
+        handle = dlopen(candidates[i], RTLD_LAZY | RTLD_LOCAL);
+        if (handle) break;
+    }
+    if (!handle) return;
+    g_tls.tls_client_method = (const void* (*)(void))dlsym(handle, "TLS_client_method");
+    g_tls.ctx_new = (ArcaSslCtx* (*)(const void*))dlsym(handle, "SSL_CTX_new");
+    g_tls.ctx_set_verify = (void (*)(ArcaSslCtx*, int, void*))dlsym(handle, "SSL_CTX_set_verify");
+    g_tls.ctx_set_default_verify_paths = (int (*)(ArcaSslCtx*))dlsym(handle, "SSL_CTX_set_default_verify_paths");
+    g_tls.ssl_new = (ArcaSsl* (*)(ArcaSslCtx*))dlsym(handle, "SSL_new");
+    g_tls.ssl_ctrl = (long (*)(ArcaSsl*, int, long, void*))dlsym(handle, "SSL_ctrl");
+    g_tls.ssl_set1_host = (int (*)(ArcaSsl*, const char*))dlsym(handle, "SSL_set1_host");
+    g_tls.ssl_set_fd = (int (*)(ArcaSsl*, int))dlsym(handle, "SSL_set_fd");
+    g_tls.ssl_connect = (int (*)(ArcaSsl*))dlsym(handle, "SSL_connect");
+    g_tls.ssl_write = (int (*)(ArcaSsl*, const void*, int))dlsym(handle, "SSL_write");
+    g_tls.ssl_read = (int (*)(ArcaSsl*, void*, int))dlsym(handle, "SSL_read");
+    g_tls.ssl_shutdown = (int (*)(ArcaSsl*))dlsym(handle, "SSL_shutdown");
+    g_tls.ssl_free = (void (*)(ArcaSsl*))dlsym(handle, "SSL_free");
+    g_tls.ctx_free = (void (*)(ArcaSslCtx*))dlsym(handle, "SSL_CTX_free");
+    if (g_tls.tls_client_method && g_tls.ctx_new && g_tls.ctx_set_verify &&
+        g_tls.ctx_set_default_verify_paths && g_tls.ssl_new && g_tls.ssl_ctrl &&
+        g_tls.ssl_set1_host && g_tls.ssl_set_fd && g_tls.ssl_connect &&
+        g_tls.ssl_write && g_tls.ssl_read && g_tls.ssl_shutdown &&
+        g_tls.ssl_free && g_tls.ctx_free) {
+        g_tls.ready = 1;
+    }
+}
+
+static const ArcaTlsApi* load_tls_api(void) {
+    pthread_once(&g_tls_once, init_tls_api);
+    return g_tls.ready ? &g_tls : NULL;
+}
 
 static int parse_http_url(const char* url, char* scheme, char* host, int* port, char* path) {
     snprintf(scheme, 16, "http");
@@ -143,22 +214,26 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
 
     /* An HTTPS connection is only made to the host named in the URL, with a
      * certificate the system trust store accepts. Anything else fails. */
-    SSL_CTX* ctx = NULL;
-    SSL* ssl = NULL;
+    const ArcaTlsApi* tls = NULL;
+    ArcaSslCtx* ctx = NULL;
+    ArcaSsl* ssl = NULL;
     if (strcmp(scheme, "https") == 0) {
-        ctx = SSL_CTX_new(TLS_client_method());
+        tls = load_tls_api();
+        if (tls) {
+            ctx = tls->ctx_new(tls->tls_client_method());
+        }
         if (ctx) {
-            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-            SSL_CTX_set_default_verify_paths(ctx);
-            ssl = SSL_new(ctx);
+            tls->ctx_set_verify(ctx, ARCA_SSL_VERIFY_PEER, NULL);
+            tls->ctx_set_default_verify_paths(ctx);
+            ssl = tls->ssl_new(ctx);
         }
         if (ssl) {
-            SSL_set_tlsext_host_name(ssl, host);
-            SSL_set1_host(ssl, host);
+            tls->ssl_ctrl(ssl, ARCA_SSL_CTRL_SET_TLSEXT_HOSTNAME, ARCA_TLSEXT_NAMETYPE_host_name, (void*)host);
+            tls->ssl_set1_host(ssl, host);
         }
-        if (!ssl || SSL_set_fd(ssl, fd) != 1 || SSL_connect(ssl) <= 0) {
-            if (ssl) SSL_free(ssl);
-            if (ctx) SSL_CTX_free(ctx);
+        if (!ssl || tls->ssl_set_fd(ssl, fd) != 1 || tls->ssl_connect(ssl) <= 0) {
+            if (ssl && tls) tls->ssl_free(ssl);
+            if (ctx && tls) tls->ctx_free(ctx);
             close(fd);
             return "";
         }
@@ -167,7 +242,7 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
     size_t blen = body ? strlen(body) : 0;
     size_t req_cap = 2048 + blen + (headers ? strlen(headers) : 0);
     char* req_str = (char*)malloc(req_cap);
-    if (!req_str) { if (ssl) SSL_free(ssl); if (ctx) SSL_CTX_free(ctx); close(fd); return ""; }
+    if (!req_str) { if (ssl) tls->ssl_free(ssl); if (ctx) tls->ctx_free(ctx); close(fd); return ""; }
     int hlen = snprintf(req_str, req_cap,
         "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n",
         method ? method : "POST", path, host, blen, headers ? headers : "");
@@ -176,7 +251,7 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
 
     size_t sent = 0;
     while (sent < total_req) {
-        ssize_t n = ssl ? SSL_write(ssl, req_str + sent, (int)(total_req - sent))
+        ssize_t n = ssl ? tls->ssl_write(ssl, req_str + sent, (int)(total_req - sent))
                         : send(fd, req_str + sent, total_req - sent, 0);
         if (n <= 0) break;
         sent += (size_t)n;
@@ -185,12 +260,12 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
 
     size_t cap = 8192, total = 0;
     char* raw = (char*)malloc(cap);
-    if (!raw) { if (ssl) SSL_free(ssl); if (ctx) SSL_CTX_free(ctx); close(fd); free(req_str); return ""; }
+    if (!raw) { if (ssl) tls->ssl_free(ssl); if (ctx) tls->ctx_free(ctx); close(fd); return ""; }
     int hdr_parsed = 0, status = 502;
     size_t hdr_end_pos = 0;
     char chunk[4096];
     while (1) {
-        ssize_t n = ssl ? SSL_read(ssl, chunk, sizeof(chunk)) : recv(fd, chunk, sizeof(chunk), 0);
+        ssize_t n = ssl ? tls->ssl_read(ssl, chunk, sizeof(chunk)) : recv(fd, chunk, sizeof(chunk), 0);
         if (n <= 0) break;
         if (total + (size_t)n + 1 >= cap) {
             cap = (total + (size_t)n + 1) * 2;
@@ -220,8 +295,8 @@ const char* arca_web_http_call(const char* url, const char* method, const char* 
             send(stream_fd, chunk, (size_t)n, 0);
         }
     }
-    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
-    if (ctx) SSL_CTX_free(ctx);
+    if (ssl) { tls->ssl_shutdown(ssl); tls->ssl_free(ssl); }
+    if (ctx) tls->ctx_free(ctx);
     close(fd);
     if (stream_fd >= 0 && hdr_parsed && status >= 200 && status < 300) {
         close(stream_fd);
